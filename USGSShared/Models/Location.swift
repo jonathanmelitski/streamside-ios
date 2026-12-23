@@ -8,7 +8,7 @@
 import Foundation
 import UIKit
 
-public struct Location: Codable, Hashable, Equatable, Identifiable, EncodableWithConfiguration, Sendable {
+public struct Location: Codable, Hashable, Equatable, Identifiable, Sendable {
     public static func == (lhs: Location, rhs: Location) -> Bool {
         return lhs.hashValue == rhs.hashValue
     }
@@ -33,17 +33,6 @@ public struct Location: Codable, Hashable, Equatable, Identifiable, EncodableWit
     }
     
     public var settings: LocationSettings
-    
-    public func encode(to encoder: any Encoder, configuration: ProfileEncodingConfiguration) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(name, forKey: .name)
-        try container.encode(id, forKey: .id)
-        try container.encode(settings, forKey: .settings)
-        try container.encode(location, forKey: .location)
-        if !configuration.firebase {
-            try container.encode(metrics, forKey: .metrics)
-        }
-    }
     
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)

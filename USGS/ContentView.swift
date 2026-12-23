@@ -10,14 +10,8 @@ import USGSShared
 import MapKit
 
 struct ContentView: View {
-    @ObservedObject var vm = SharedViewModel.shared
-    
     var body: some View {
-        if vm.currentProfile != nil {
-            LoggedInView()
-        } else {
-            LandingView()
-        }
+        LoggedInView()
     }
 }
 
