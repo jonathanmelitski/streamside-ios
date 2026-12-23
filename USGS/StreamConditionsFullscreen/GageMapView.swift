@@ -21,17 +21,19 @@ struct GageMapView: View {
 
     var body: some View {
         NavigationStack {
-            Map(initialPosition: .camera(MapCamera(centerCoordinate: coordinate, distance: 6_000))) {
-                Marker(location.displayTitle, systemImage: "water.waves", coordinate: coordinate)
-                    .tint(.blue)
-                UserAnnotation()
-            }
-            .mapStyle(showsImagery ? .hybrid(elevation: .realistic) : .standard(elevation: .realistic))
-            .mapControls {
-                MapUserLocationButton()
-                MapPitchToggle()
-                MapCompass()
-                MapScaleView()
+            SizedMapContainer {
+                Map(initialPosition: .camera(MapCamera(centerCoordinate: coordinate, distance: 6_000))) {
+                    Marker(location.displayTitle, systemImage: "water.waves", coordinate: coordinate)
+                        .tint(.blue)
+                    UserAnnotation()
+                }
+                .mapStyle(showsImagery ? .hybrid(elevation: .realistic) : .standard(elevation: .realistic))
+                .mapControls {
+                    MapUserLocationButton()
+                    MapPitchToggle()
+                    MapCompass()
+                    MapScaleView()
+                }
             }
             .ignoresSafeArea(edges: .bottom)
             .navigationTitle(location.displayTitle)

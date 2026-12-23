@@ -62,3 +62,23 @@ struct ConditionDot: View {
             .accessibilityHidden(true)
     }
 }
+
+struct SizedMapContainer<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+
+    @State private var hasSize = false
+
+    var body: some View {
+        Color.clear
+            .overlay {
+                if hasSize {
+                    content()
+                }
+            }
+            .onGeometryChange(for: Bool.self) { proxy in
+                proxy.size.width > 0 && proxy.size.height > 0
+            } action: { newValue in
+                hasSize = newValue
+            }
+    }
+}

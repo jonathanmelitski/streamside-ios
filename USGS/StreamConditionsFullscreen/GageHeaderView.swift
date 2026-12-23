@@ -110,11 +110,13 @@ struct GageHeaderView: View {
 
     @ViewBuilder
     private var map: some View {
-        let base = Map(position: $camera, interactionModes: []) {
-            Marker(location.displayTitle, systemImage: "water.waves", coordinate: coordinate)
-                .tint(.blue)
+        let base = SizedMapContainer {
+            Map(position: $camera, interactionModes: []) {
+                Marker(location.displayTitle, systemImage: "water.waves", coordinate: coordinate)
+                    .tint(.blue)
+            }
+            .mapStyle(.standard(elevation: .realistic, emphasis: .muted, pointsOfInterest: .excludingAll))
         }
-        .mapStyle(.standard(elevation: .realistic, emphasis: .muted, pointsOfInterest: .excludingAll))
         .allowsHitTesting(false)
         .overlay(alignment: .bottom) {
             LinearGradient(colors: [.clear, Color(uiColor: .systemBackground)], startPoint: .top, endPoint: .bottom)
