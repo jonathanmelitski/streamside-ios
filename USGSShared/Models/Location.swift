@@ -32,6 +32,7 @@ public struct Location: Codable, Hashable, Equatable, Identifiable, Sendable {
 
     public var settings: LocationSettings
     public var statistics: DailyStatistics?
+    public var forecast: StreamForecast?
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -41,6 +42,7 @@ public struct Location: Codable, Hashable, Equatable, Identifiable, Sendable {
         self.metrics = (try? container.decode([LocationDataMetric].self, forKey: .metrics)) ?? []
         self.settings = (try container.decodeIfPresent(LocationSettings.self, forKey: .settings)) ?? .init(isEmpty: true)
         self.statistics = try? container.decodeIfPresent(DailyStatistics.self, forKey: .statistics)
+        self.forecast = try? container.decodeIfPresent(StreamForecast.self, forKey: .forecast)
     }
 
     public static func getArray(from data: USGSData) -> [Location] {
@@ -82,6 +84,7 @@ public struct Location: Codable, Hashable, Equatable, Identifiable, Sendable {
         if let profile = SharedViewModel.shared.currentProfile, let gauge = profile.gauges.first(where: { $0.id == id }) {
             self.settings = gauge.settings
             self.statistics = gauge.statistics
+            self.forecast = gauge.forecast
         } else {
             self.settings = LocationSettings(defaultSettingsFrom: metrics)
         }

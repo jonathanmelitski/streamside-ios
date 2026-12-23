@@ -91,10 +91,16 @@ struct SearchView: View {
             }
             
             Task {
+                let forecast = Task { try? await NetworkManager.shared.getForecast(siteId: loc.id) }
                 let data = try? await vm.fetchLocationData(loc.id)
                 withAnimation(.easeOut(duration: 0.2)) {
                     selectedLocationData = data
                     self.mapCameraPosition = .camera(.init(centerCoordinate: .init(latitude: loc.geo.latitude, longitude: loc.geo.longitude), distance: 10000))
+                }
+                if let forecast = await forecast.value, selectedLocationData?.id == loc.id {
+                    withAnimation {
+                        selectedLocationData?.forecast = forecast
+                    }
                 }
             }
             

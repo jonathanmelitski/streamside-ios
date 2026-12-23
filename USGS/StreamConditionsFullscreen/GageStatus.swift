@@ -40,9 +40,11 @@ struct GageStatus {
     let condition: GageCondition?
     let percentilesToday: DailyPercentiles?
     let yearsOfRecord: ClosedRange<Int>?
+    let forecast: [MetricPoint]
+    let outlook: ForecastOutlook?
     private let statistics: DailyStatistics?
 
-    init(metric: LocationDataMetric, statistics: DailyStatistics?) {
+    init(metric: LocationDataMetric, statistics: DailyStatistics?, forecast: [MetricPoint] = []) {
         let kind = metric.kind
         let points = metric.points
         let latest = points.last
@@ -51,6 +53,8 @@ struct GageStatus {
         self.points = points
         self.latest = latest
         self.statistics = statistics
+        self.forecast = forecast
+        self.outlook = latest.flatMap { ForecastOutlook(latest: $0, forecast: forecast, kind: kind) }
         self.yearsOfRecord = statistics?.yearsOfRecord[kind.code]
         self.trend = latest.flatMap { Self.trend(points: points, latest: $0, thresholds: kind.trendThresholds) }
 
@@ -121,8 +125,9 @@ struct GageStatus {
 }
 
 extension Location {
-    func status(forCode code: String?, statistics: DailyStatistics?) -> GageStatus? {
+    func status(forCode code: String?, statistics: DailyStatistics?, includesForecast: Bool = true) -> GageStatus? {
         guard let code, let metric = metrics.first(where: { $0.descriptor.code == code }) else { return nil }
-        return GageStatus(metric: metric, statistics: statistics)
+        let forecast = includesForecast ? upcomingForecast(forCode: code, latest: metric.latestPoint) : []
+        return GageStatus(metric: metric, statistics: statistics, forecast: forecast)
     }
 }

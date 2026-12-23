@@ -31,6 +31,8 @@ struct DashboardValueView: View {
             return status.points.map(\.value).min().map(kind.formatWithUnit)
         case .typicalToday:
             return status.percentilesToday?.p50.map(kind.formatWithUnit)
+        case .forecastHigh:
+            return status.forecast.map(\.value).max().map(kind.formatWithUnit)
         }
     }
 

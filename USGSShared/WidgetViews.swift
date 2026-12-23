@@ -8,6 +8,51 @@
 import SwiftUI
 import Charts
 
+private struct WidgetSeriesMarks: ChartContent {
+    let data: Location
+
+    var body: some ChartContent {
+        let domain = Double(data.settings.graphSettings.domainDays) * 24 * 60 * 60
+        ForEach(data.settings.graphSettings.series) { series in
+            if let metric = data.metrics.first(where: { $0.descriptor == series.usgsGraphedElement }) {
+                let points = metric.points
+                let forecast = data.widgetForecast(for: metric).filter { $0.date <= Date.now.addingTimeInterval(domain) }
+                let values = (points + forecast).map(\.value)
+                let low = values.min() ?? 0
+                let span = (values.max() ?? 0) - low
+                let color = series.graphForegroundColor.toSwiftUIColor
+
+                ForEach(points.filter { $0.date >= Date.now.addingTimeInterval(-domain) }) { point in
+                    LineMark(x: .value("Date", point.date),
+                             y: .value("Value", span > 0 ? (point.value - low) / span : 0.5),
+                             series: .value("Metric", metric.descriptor.code))
+                        .foregroundStyle(color)
+                }
+                ForEach(forecast) { point in
+                    LineMark(x: .value("Date", point.date),
+                             y: .value("Value", span > 0 ? (point.value - low) / span : 0.5),
+                             series: .value("Metric", "\(metric.descriptor.code) forecast"))
+                        .foregroundStyle(color.opacity(0.75))
+                        .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, dash: [3, 4]))
+                }
+            }
+        }
+    }
+}
+
+private extension Location {
+    func widgetForecast(for metric: LocationDataMetric) -> [MetricPoint] {
+        guard let series = settings.graphSettings.series.first(where: { $0.usgsGraphedElement == metric.descriptor }),
+              series.showsForecast ?? true else { return [] }
+        return upcomingForecast(forCode: metric.descriptor.code, latest: metric.latestPoint)
+    }
+
+    func widgetOutlook(for metric: LocationDataMetric) -> ForecastOutlook? {
+        guard let latest = metric.latestPoint else { return nil }
+        return ForecastOutlook(latest: latest, forecast: widgetForecast(for: metric), kind: metric.kind)
+    }
+}
+
 public struct SmallWidgetView: View {
     public let data: Location
     
@@ -29,22 +74,7 @@ public struct SmallWidgetView: View {
             VStack {
                 Spacer()
                 Chart {
-                    ForEach(data.settings.graphSettings.series) { series in
-                        if let metric = data.metrics.first(where: { $0.descriptor == series.usgsGraphedElement }) {
-                            let minValue = metric.descriptorSpecificValues.map(\.value).compactMap(Double.init).min() ?? -1
-                            let maxValue = metric.descriptorSpecificValues.map(\.value).compactMap(Double.init).max() ?? Double.infinity
-                            ForEach(metric.descriptorSpecificValues.filter({ $0.date >= Date.now.addingTimeInterval(Double(-60 * 60 * 24 * data.settings.graphSettings.domainDays)) })) { value in
-                                if let val = Double(value.value) {
-                                    let normalized: Double = (val - minValue) / (maxValue - minValue)
-                                    LineMark(
-                                        x: .value("Date", value.date),
-                                        y: .value("Value", normalized),
-                                        series: .value("Metric", metric.descriptor.name ?? ""))
-                                        .foregroundStyle(series.graphForegroundColor.toSwiftUIColor)
-                                }
-                            }
-                        }
-                    }
+                    WidgetSeriesMarks(data: data)
                 }
                 .chartYScale(domain: 0 ... 1)
                 .chartYAxis(.hidden)
@@ -89,22 +119,7 @@ public struct MediumWidgetView: View {
             VStack {
                 Spacer()
                 Chart {
-                    ForEach(data.settings.graphSettings.series) { series in
-                        if let metric = data.metrics.first(where: { $0.descriptor == series.usgsGraphedElement }) {
-                            let minValue = metric.descriptorSpecificValues.map(\.value).compactMap(Double.init).min() ?? -1
-                            let maxValue = metric.descriptorSpecificValues.map(\.value).compactMap(Double.init).max() ?? Double.infinity
-                            ForEach(metric.descriptorSpecificValues.filter({ $0.date >= Date.now.addingTimeInterval(Double(-60 * 60 * 24 * data.settings.graphSettings.domainDays)) })) { value in
-                                if let val = Double(value.value) {
-                                    let normalized: Double = (val - minValue) / (maxValue - minValue)
-                                    LineMark(
-                                        x: .value("Date", value.date),
-                                        y: .value("Value", normalized),
-                                        series: .value("Metric", metric.descriptor.name ?? ""))
-                                        .foregroundStyle(series.graphForegroundColor.toSwiftUIColor)
-                                }
-                            }
-                        }
-                    }
+                    WidgetSeriesMarks(data: data)
                 }
                 .chartYScale(domain: 0 ... 1)
                 .chartYAxis(.hidden)
@@ -144,6 +159,14 @@ public struct MediumWidgetView: View {
                             Text(label)
                                 .font(.system(size: 12, weight: .bold))
                                 .shadow(radius: 4)
+                            if let outlook = data.widgetOutlook(for: metric) {
+                                Label(outlook.shortText, systemImage: outlook.symbol)
+                                    .labelStyle(.titleAndIcon)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
+                                    .shadow(radius: 4)
+                            }
                         }
                         Spacer()
                     }
@@ -164,6 +187,17 @@ public struct MediumWidgetView: View {
         }
         .padding()
         .shadow(radius: 8)
+}
+
+#Preview("Medium, forecast") {
+    MediumWidgetView(data: .sampleWithForecast)
+        .padding()
+        .frame(height: 150)
+        .background {
+            RoundedRectangle(cornerRadius: 16)
+                .fill(LinearGradient(colors: [Color("TopGradient"), Color("BottomGradient")], startPoint: .top, endPoint: .bottom))
+        }
+        .padding()
 }
 
 #Preview("Small") {

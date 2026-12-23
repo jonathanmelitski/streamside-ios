@@ -61,6 +61,8 @@ public struct LayoutItem: Codable, Hashable, Identifiable, Sendable {
     public var title: String?
     public var icon: String?
     public var graph: GraphOptions?
+    /// Nil means on. Has no effect when the reading has no forecast.
+    public var showsForecast: Bool?
 
     public init(id: UUID = UUID(),
                 kind: Kind,
@@ -68,7 +70,8 @@ public struct LayoutItem: Codable, Hashable, Identifiable, Sendable {
                 statistic: DashboardValueStatistic? = nil,
                 title: String? = nil,
                 icon: String? = nil,
-                graph: GraphOptions? = nil) {
+                graph: GraphOptions? = nil,
+                showsForecast: Bool? = nil) {
         self.id = id
         self.kind = kind
         self.metricCode = metricCode
@@ -76,6 +79,7 @@ public struct LayoutItem: Codable, Hashable, Identifiable, Sendable {
         self.title = title
         self.icon = icon
         self.graph = graph
+        self.showsForecast = showsForecast
     }
 }
 

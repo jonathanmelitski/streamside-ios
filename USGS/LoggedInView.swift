@@ -10,6 +10,7 @@ import USGSShared
 
 struct LoggedInView: View {
     @ObservedObject var vm = SharedViewModel.shared
+    @Environment(\.scenePhase) private var scenePhase
     
     var body: some View {
         TabView(selection: $vm.selectedTab) {
@@ -41,6 +42,10 @@ struct LoggedInView: View {
         .environmentObject(LocationManager.shared)
         .onChange(of: vm.selectedTab) {
             self.vm.nav.removeLast(vm.nav.count)
+        }
+        .onChange(of: scenePhase) {
+            guard scenePhase == .active else { return }
+            Task { await vm.refreshIfStale() }
         }
         .onOpenURL { url in
             // Widget handling

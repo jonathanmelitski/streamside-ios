@@ -53,6 +53,10 @@ struct GageHeroView: View {
                 }
                 .font(.headline)
 
+                if let outlook = status.outlook {
+                    ForecastOutlookLabel(outlook: outlook)
+                }
+
                 if status.isStale {
                     StaleReadingLabel(date: latest.date)
                 }

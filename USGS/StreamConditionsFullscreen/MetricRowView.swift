@@ -21,9 +21,16 @@ struct MetricRowView: View {
                     .foregroundStyle(isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                     .frame(width: 24)
 
-                Text(status.kind.displayName)
-                    .font(.body)
-                    .foregroundStyle(.primary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(status.kind.displayName)
+                        .font(.body)
+                        .foregroundStyle(.primary)
+                    if let outlook = status.outlook {
+                        Label(outlook.shortText, systemImage: outlook.symbol)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
 
                 Spacer(minLength: 8)
 
@@ -63,7 +70,7 @@ struct MetricRowView: View {
     }
 
     private var accessibilitySummary: String {
-        [status.conditionLabel, status.trend?.label].compactMap { $0 }.joined(separator: ", ")
+        [status.conditionLabel, status.trend?.label, status.outlook?.sentence].compactMap { $0 }.joined(separator: ", ")
     }
 }
 

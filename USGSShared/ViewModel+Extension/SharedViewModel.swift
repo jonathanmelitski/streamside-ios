@@ -31,7 +31,11 @@ public class SharedViewModel: ObservableObject {
 
     static let data = UserDefaults(suiteName: "group.com.jmelitski.USGS")
     static let isWidget = Bundle.main.bundleIdentifier?.hasSuffix("Widget") ?? false
+    static let foregroundRefreshInterval: TimeInterval = 2 * 60
     var profileUpdater: (any Cancellable)? = nil
+    var widgetReloader: (any Cancellable)? = nil
+    @MainActor private var refreshTask: Task<Void, Never>?
+    @MainActor private var lastRefresh: Date?
 
     init() {
         guard !Self.isWidget else { return }
@@ -42,8 +46,13 @@ public class SharedViewModel: ObservableObject {
         self.profileUpdater = self.$currentProfile.dropFirst().sink { newProfile in
             guard let newProfile, let data = try? JSONEncoder().encode(newProfile) else { return }
             Self.data?.set(data, forKey: Self.profileKey)
-            WidgetCenter.shared.reloadTimelines(ofKind: "USGS_Widget")
         }
+        // Gages arrive one at a time during a refresh, so wait for a pause before reloading widgets.
+        self.widgetReloader = self.$currentProfile.dropFirst()
+            .debounce(for: .seconds(1), scheduler: DispatchQueue.main)
+            .sink { _ in
+                WidgetCenter.shared.reloadTimelines(ofKind: "USGS_Widget")
+            }
 
         Task { @MainActor in
             if needsLegacyMigration {
@@ -129,26 +138,95 @@ public class SharedViewModel: ObservableObject {
         case conditions, fish, trips, maps
     }
 
-    @MainActor public func refreshData() async {
-        let locs = (self.currentProfile?.gauges ?? [])
-        self.currentProfile?.gauges = await withTaskGroup(of: Location.self, returning: [Location].self) { group in
-            locs.forEach { loc in
+    /// Refreshes every saved gage. A call made while a refresh is running waits for that one instead of starting another.
+    @MainActor public func refreshData(includesStatistics: Bool = true) async {
+        if let refreshTask {
+            await refreshTask.value
+            return
+        }
+        let task = Task { @MainActor in
+            await self.performRefresh(includesStatistics: includesStatistics)
+        }
+        refreshTask = task
+        await task.value
+        refreshTask = nil
+        lastRefresh = .now
+    }
+
+    /// Called when the app returns to the foreground. The first refresh happens at launch.
+    @MainActor public func refreshIfStale() async {
+        guard let lastRefresh, Date.now.timeIntervalSince(lastRefresh) > Self.foregroundRefreshInterval else { return }
+        await refreshData(includesStatistics: false)
+    }
+
+    @MainActor private func performRefresh(includesStatistics: Bool) async {
+        let ids = (self.currentProfile?.gauges ?? []).map(\.id)
+        // Forecasts load alongside the readings and are applied afterwards, so they never hold a reading back.
+        let forecasts = Task { await Self.fetchForecasts(for: ids) }
+
+        await withTaskGroup(of: Location?.self) { group in
+            for id in ids {
                 group.addTask {
-                    return ((try? await self.fetchLocationData(String(loc.id))) ?? loc)
+                    try? await self.fetchLocationData(id, includesStatistics: includesStatistics)
                 }
             }
+            for await case let updated? in group {
+                self.applyReadings(from: updated)
+            }
+        }
 
-            var results: [Location] = []
-            for await result in group {
-                results.append(result)
+        self.applyForecasts(await forecasts.value)
+    }
+
+    @MainActor private func applyReadings(from updated: Location) {
+        guard let index = self.currentProfile?.gauges.firstIndex(where: { $0.id == updated.id }),
+              let current = self.currentProfile?.gauges[index] else { return }
+        var merged = updated
+        merged.settings = current.settings
+        merged.statistics = updated.statistics ?? current.statistics
+        merged.forecast = current.forecast
+        self.currentProfile?.gauges[index] = merged
+    }
+
+    @MainActor private func applyForecasts(_ forecasts: [String: StreamForecast?]) {
+        guard var gauges = self.currentProfile?.gauges else { return }
+        var changed = false
+        for index in gauges.indices {
+            guard let forecast = forecasts[gauges[index].id], gauges[index].forecast != forecast else { continue }
+            gauges[index].forecast = forecast
+            changed = true
+        }
+        if changed {
+            self.currentProfile?.gauges = gauges
+        }
+    }
+
+    /// Gages whose request failed are left out, so their last known forecast is kept.
+    private static func fetchForecasts(for ids: [String]) async -> [String: StreamForecast?] {
+        await withTaskGroup(of: (String, Result<StreamForecast?, any Error>).self) { group in
+            for id in ids {
+                group.addTask {
+                    do {
+                        return (id, .success(try await NetworkManager.shared.getForecast(siteId: id)))
+                    } catch {
+                        return (id, .failure(error))
+                    }
+                }
+            }
+            var results: [String: StreamForecast?] = [:]
+            for await (id, result) in group {
+                if case .success(let forecast) = result {
+                    results.updateValue(forecast, forKey: id)
+                }
             }
             return results
         }
     }
 
     @discardableResult
-    @MainActor public func fetchLocationData(_ id: String) async throws -> Location {
-        async let statistics: DailyStatistics? = Self.isWidget ? nil : (try? await NetworkManager.shared.getDailyStatistics(siteId: id))
+    @MainActor public func fetchLocationData(_ id: String, includesStatistics: Bool = true) async throws -> Location {
+        let wantsStatistics = includesStatistics && !Self.isWidget
+        async let statistics: DailyStatistics? = wantsStatistics ? (try? await NetworkManager.shared.getDailyStatistics(siteId: id)) : nil
         let data = try await NetworkManager.shared.getUSGSData(for: id)
         let locations = Location.getArray(from: data)
         guard var location = locations.first(where: { $0.id == id }) else { throw USGSDataError.locationNotFound }

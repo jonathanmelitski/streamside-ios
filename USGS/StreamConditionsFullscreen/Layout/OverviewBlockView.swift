@@ -11,12 +11,13 @@ import USGSShared
 struct OverviewBlockView: View {
     let location: Location
     let statistics: DailyStatistics?
+    @Binding var showsForecast: Bool
     
     @State private var selectedCode: String?
     
     var body: some View {
         let statuses = location.metrics
-            .map { GageStatus(metric: $0, statistics: statistics) }
+            .compactMap { location.status(forCode: $0.descriptor.code, statistics: statistics, includesForecast: showsForecast) }
             .filter { $0.latest != nil }
             .sorted(by: { $0.kind.heroPriority < $1.kind.heroPriority })
         let selected = statuses.first(where: { $0.kind.code == selectedCode }) ?? statuses.first
@@ -24,7 +25,8 @@ struct OverviewBlockView: View {
         VStack(alignment: .leading, spacing: 20) {
             if let selected {
                 GageHeroView(status: selected)
-                GageOverviewGraph(status: selected)
+                GageOverviewGraph(status: selected,
+                                  forecastToggle: location.hasForecast(forCode: selected.kind.code) ? $showsForecast : nil)
                     .id(selected.kind.code)
                     .transition(.opacity)
             } else {
@@ -48,9 +50,17 @@ struct OverviewBlockView: View {
     }
 }
 
-#Preview {
+#Preview("Forecast") {
+    @Previewable @State var showsForecast = true
     ScrollView {
-        OverviewBlockView(location: .sampleData, statistics: .sample)
+        OverviewBlockView(location: .sampleWithForecast, statistics: .sample, showsForecast: $showsForecast)
+            .padding()
+    }
+}
+
+#Preview("No forecast") {
+    ScrollView {
+        OverviewBlockView(location: .sampleData, statistics: .sample, showsForecast: .constant(true))
             .padding()
     }
 }

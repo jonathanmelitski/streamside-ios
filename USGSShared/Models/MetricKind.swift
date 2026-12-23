@@ -146,7 +146,7 @@ public struct MetricKind: Sendable {
     }()
 }
 
-public struct MetricPoint: Identifiable, Hashable, Sendable {
+public struct MetricPoint: Codable, Identifiable, Hashable, Sendable {
     public var id: Date { date }
     public let date: Date
     public let value: Double

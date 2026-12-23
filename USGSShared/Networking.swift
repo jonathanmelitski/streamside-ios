@@ -14,7 +14,8 @@ public class NetworkManager {
 
     public func getUSGSData(for locationId: String) async throws -> USGSData {
         let url: URL = URL(string: "\(baseUrl)?sites=\(locationId)&format=json&period=P7D")!
-        let (data, _) = try await URLSession.shared.data(from: url)
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        let (data, _) = try await URLSession.shared.data(for: request)
         let dateFormatter = DateFormatter()
         dateFormatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSSXXXXX"
         dateFormatter.timeZone = TimeZone(identifier: "America/New_York")
@@ -22,6 +23,23 @@ public class NetworkManager {
 
         dec.dateDecodingStrategy = .formatted(dateFormatter)
         return try dec.decode(USGSData.self, from: data)
+    }
+
+    /// The official NWS forecast for a USGS site. Returns nil when none is issued and throws when the request itself fails.
+    public func getForecast(siteId: String) async throws -> StreamForecast? {
+        let url = URL(string: "https://api.water.noaa.gov/nwps/v1/gauges/\(siteId)/stageflow/forecast")!
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        switch (response as? HTTPURLResponse)?.statusCode {
+        case 200:
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            return try decoder.decode(NWPSStageFlow.self, from: data).forecast
+        case 404:
+            return nil
+        default:
+            throw URLError(.badServerResponse)
+        }
     }
 
     public func getDailyStatistics(siteId: String) async throws -> DailyStatistics {

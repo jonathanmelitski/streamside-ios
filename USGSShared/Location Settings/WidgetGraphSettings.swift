@@ -28,6 +28,8 @@ public struct WidgetGraphSeries: Codable, Identifiable, Hashable {
     public let usgsGraphedElement: LocationDataMetricDescriptor
     public var graphForegroundColor: CodableColor
     public var graphPeakValues: Bool
+    /// Nil means on. Has no effect when the reading has no forecast.
+    public var showsForecast: Bool? = nil
     
     public init(usgsGraphedElement: LocationDataMetricDescriptor,
          graphForegroundColor: CodableColor = Color.blue.cgColor?.graphColor ?? CodableColor(red: 0.02, green: 0.49, blue: 1.0, alpha: 1.0),

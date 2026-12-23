@@ -41,11 +41,27 @@ struct LayoutItemView: View {
     var edit: () -> Void = {}
     var remove: () -> Void = {}
     var beginDrag: () -> Void = {}
+    var saveShowsForecast: (Bool) -> Void = { _ in }
+
+    /// Holds the choice for gages that aren't saved, whose layout can't be written.
+    @State private var forecastOverride: Bool?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var showsForecast: Binding<Bool> {
+        Binding(get: { forecastOverride ?? item.showsForecast ?? true }, set: { new in
+            withAnimation(.snappy) {
+                forecastOverride = new
+                if canEdit {
+                    saveShowsForecast(new)
+                }
+            }
+        })
+    }
+
     var body: some View {
         let base = content
+            .onChange(of: item.showsForecast) { forecastOverride = nil }
             .allowsHitTesting(!isEditing)
             .padding(isEditing ? 10 : 0)
             .background {
@@ -100,7 +116,7 @@ struct LayoutItemView: View {
     private var content: some View {
         switch item.kind {
         case .overview:
-            OverviewBlockView(location: location, statistics: statistics)
+            OverviewBlockView(location: location, statistics: statistics, showsForecast: showsForecast)
         case .heading:
             VStack(alignment: .leading, spacing: 12) {
                 if !isEditing {
@@ -111,7 +127,8 @@ struct LayoutItemView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         case .reading, .graph, .value:
-            if let status = location.status(forCode: item.metricCode, statistics: statistics), status.latest != nil {
+            if let status = location.status(forCode: item.metricCode, statistics: statistics,
+                                            includesForecast: item.kind == .value || showsForecast.wrappedValue), status.latest != nil {
                 switch item.kind {
                 case .reading:
                     GageHeroView(status: status)
@@ -120,10 +137,13 @@ struct LayoutItemView: View {
                         Text(status.kind.displayName)
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.secondary)
-                        GageOverviewGraph(status: status, options: item.graph ?? GraphOptions())
+                        GageOverviewGraph(status: status, options: item.graph ?? GraphOptions(),
+                                          forecastToggle: location.hasForecast(forCode: item.metricCode) ? showsForecast : nil)
                     }
                 default:
-                    DashboardValueView(statistic: item.statistic ?? defaultStatistic, status: status)
+                    // Without a forecast, a "Forecast high" block falls back to its default value.
+                    let chosen = item.statistic == .forecastHigh && status.forecast.isEmpty ? nil : item.statistic
+                    DashboardValueView(statistic: chosen ?? defaultStatistic, status: status)
                 }
             } else {
                 Text("No recent reading")

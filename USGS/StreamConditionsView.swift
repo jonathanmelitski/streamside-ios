@@ -31,6 +31,9 @@ struct StreamConditionsView: View {
                 }
             }
         }
+        .refreshable {
+            await vm.refreshData(includesStatistics: false)
+        }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {

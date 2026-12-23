@@ -200,7 +200,8 @@ struct PageLayoutView: View {
                        enterEditing: { withAnimation(.snappy) { isEditing = true } },
                        edit: { editItem(item) },
                        remove: { withAnimation(.snappy) { layout.remove(item.id) } },
-                       beginDrag: { dragging = .item(item.id) })
+                       beginDrag: { dragging = .item(item.id) },
+                       saveShowsForecast: { shows in layout.update(item.id) { $0.showsForecast = shows } })
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .opacity(dragging == .item(item.id) && dropTarget != nil ? 0.4 : 1)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { record($0, for: item.id) }

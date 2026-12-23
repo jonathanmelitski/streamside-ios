@@ -101,6 +101,18 @@ struct EditBlockSheet: View {
         Binding(get: { item.graph ?? GraphOptions() }, set: { item.graph = $0 })
     }
 
+    private var showsForecast: Binding<Bool> {
+        Binding(get: { item.showsForecast ?? true }, set: { item.showsForecast = $0 })
+    }
+
+    private var hasForecast: Bool {
+        location.hasForecast(forCode: item.metricCode)
+    }
+
+    private var statisticChoices: [DashboardValueStatistic] {
+        DashboardValueStatistic.allCases.filter { $0 != .forecastHigh || hasForecast || item.statistic == .forecastHigh }
+    }
+
     private var lineColor: Binding<Color> {
         Binding(get: { graphOptions.wrappedValue.color?.toSwiftUIColor ?? .accentColor },
                 set: { graphOptions.wrappedValue.color = CodableColor(from: $0) })
@@ -109,11 +121,12 @@ struct EditBlockSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                if item.kind == .graph, let status = location.status(forCode: item.metricCode, statistics: statistics), status.latest != nil {
+                if item.kind == .graph, let status = location.status(forCode: item.metricCode, statistics: statistics, includesForecast: showsForecast.wrappedValue), status.latest != nil {
                     Section {
                         GageOverviewGraph(status: status, options: graphOptions.wrappedValue)
                             .allowsHitTesting(false)
                             .animation(.snappy, value: graphOptions.wrappedValue)
+                            .animation(.snappy, value: showsForecast.wrappedValue)
                     }
                 }
                 if item.kind.usesReading {
@@ -127,10 +140,13 @@ struct EditBlockSheet: View {
                 if item.kind == .value {
                     Picker("Show", selection: Binding(get: { item.statistic }, set: { item.statistic = $0 })) {
                         Text("Automatic").tag(DashboardValueStatistic?.none)
-                        ForEach(DashboardValueStatistic.allCases, id: \.self) { statistic in
+                        ForEach(statisticChoices, id: \.self) { statistic in
                             Text(statistic.title).tag(DashboardValueStatistic?.some(statistic))
                         }
                     }
+                }
+                if hasForecast, item.kind == .graph || item.kind == .reading {
+                    Toggle("Forecast", isOn: showsForecast)
                 }
                 if item.kind == .graph {
                     Section {

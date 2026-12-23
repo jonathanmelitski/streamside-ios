@@ -208,7 +208,7 @@ public struct DashboardGraphConfiguration: DashboardComponentBlockConfiguration 
 }
 
 public enum DashboardValueStatistic: String, Codable, CaseIterable, Sendable {
-    case current, change24h, high7d, low7d, typicalToday
+    case current, change24h, high7d, low7d, typicalToday, forecastHigh
 
     public var title: String {
         switch self {
@@ -217,6 +217,7 @@ public enum DashboardValueStatistic: String, Codable, CaseIterable, Sendable {
         case .high7d: "7-day high"
         case .low7d: "7-day low"
         case .typicalToday: "Typical for today"
+        case .forecastHigh: "Forecast high"
         }
     }
 

@@ -13,6 +13,7 @@ struct StreamConditionsFullscreenView: View {
 
     @ObservedObject var vm = SharedViewModel.shared
     @State private var fetchedStatistics: DailyStatistics?
+    @State private var fetchedForecast: StreamForecast?
 
     @State private var editingWidget = false
     @State private var renaming = false
@@ -83,10 +84,17 @@ struct StreamConditionsFullscreenView: View {
 
     var body: some View {
         if let location {
-            content(for: location)
+            content(for: withFetchedForecast(location))
         } else {
             ContentUnavailableView("Gage not found", systemImage: "water.waves")
         }
+    }
+
+    private func withFetchedForecast(_ location: Location) -> Location {
+        guard location.forecast == nil, let fetchedForecast else { return location }
+        var result = location
+        result.forecast = fetchedForecast
+        return result
     }
 
     private func content(for location: Location) -> some View {
@@ -269,6 +277,14 @@ struct StreamConditionsFullscreenView: View {
                 RenameGageSheet(location: boundLocation)
             }
             .task(id: location.id) {
+                // Saved gages get their forecast from the regular refresh.
+                guard !isFavorite, location.forecast == nil else { return }
+                fetchedForecast = try? await NetworkManager.shared.getForecast(siteId: location.id)
+                if let fetchedForecast, isFavorite {
+                    boundLocation.wrappedValue?.forecast = fetchedForecast
+                }
+            }
+            .task(id: location.id) {
                 guard location.statistics == nil else { return }
                 fetchedStatistics = try? await NetworkManager.shared.getDailyStatistics(siteId: location.id)
                 if let fetchedStatistics, isFavorite {
@@ -343,6 +359,14 @@ private func seedPreview(favorite: Bool, statistics: DailyStatistics) -> Locatio
 
 #Preview("Favorite, with normal ranges") {
     let location = seedPreview(favorite: true, statistics: .sample)
+    NavigationStack {
+        StreamConditionsFullscreenView(context: .favorite(id: location.id))
+    }
+}
+
+#Preview("Favorite, with forecast") {
+    let location = Location.sampleWithForecast
+    let _ = SharedViewModel.shared.currentProfile = Profile(gauges: [location], markers: [])
     NavigationStack {
         StreamConditionsFullscreenView(context: .favorite(id: location.id))
     }
