@@ -34,13 +34,15 @@ extension Location: AppEntity {
         public init() {}
         
         public func entities(for identifiers: [Location.ID]) async throws -> [Location] {
-            (SharedViewModel.shared.currentProfile?.gauges ?? []).filter { el in
+            SharedViewModel.shared.reloadCachedProfile()
+            return (SharedViewModel.shared.currentProfile?.gauges ?? []).filter { el in
                 identifiers.contains(where: { $0 == el.id })
             }
         }
         
         public func suggestedEntities() async throws -> [Location] {
-            (SharedViewModel.shared.currentProfile?.gauges ?? [])
+            SharedViewModel.shared.reloadCachedProfile()
+            return (SharedViewModel.shared.currentProfile?.gauges ?? [])
         }
                 
         public func defaultResult() async -> Location? {

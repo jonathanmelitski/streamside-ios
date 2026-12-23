@@ -121,8 +121,12 @@ public class SharedViewModel: ObservableObject {
         }
     }
     
-    public func resetState(reloadWidgets: Bool = true, completion: (() -> ())? = nil) {
+    public func reloadCachedProfile() {
         self.currentProfile = try? JSONDecoder().decode(Profile.self, from: Self.data?.data(forKey: Self.profileKey) ?? Data())
+    }
+    
+    public func resetState(reloadWidgets: Bool = true, completion: (() -> ())? = nil) {
+        self.reloadCachedProfile()
         
         Task { @MainActor in
             await self.handleProfile()

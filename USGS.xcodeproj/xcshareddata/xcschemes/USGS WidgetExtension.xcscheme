@@ -64,7 +64,6 @@
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "73B4F1552DE5671800B305A7"
             BuildableName = "USGS WidgetExtension.appex"
-            BlueprintName = "USGS WidgetExtension"
             ReferencedContainer = "container:USGS.xcodeproj">
          </BuildableReference>
       </RemoteRunnable>
