@@ -12,28 +12,27 @@ public struct Location: Codable, Hashable, Equatable, Identifiable, Sendable {
     public static func == (lhs: Location, rhs: Location) -> Bool {
         return lhs.hashValue == rhs.hashValue
     }
-    
+
     public let name: String
     public let id: String
     public let location: LocationGeog
     public let metrics: [LocationDataMetric]
-    
-    public var tupledName: (String, String, String?)? {
-        if let match = name.wholeMatch(of: /^(?<river>.+?) AT (?<location>.+) (?<state>[A-Z]{2})$/) {
-            let river = String(match.river)
-            let location = String(match.location)
-            let state = String(match.state)
-            return (river, location, state)
-        } else if let match = name.wholeMatch(of: /^(?<river>.+?) AT (?<location>.+)$/) {
-            let river = String(match.river)
-            let location = String(match.location)
-            return (river, location, nil)
-        }
-        return nil
+
+    public var siteName: SiteName {
+        SiteName(raw: name)
     }
-    
+
+    public var displayTitle: String {
+        settings.dashboardSettings.titleOverride ?? siteName.title
+    }
+
+    public var displaySubtitle: String {
+        settings.dashboardSettings.subtitleOverride ?? siteName.subtitle ?? "USGS \(id)"
+    }
+
     public var settings: LocationSettings
-    
+    public var statistics: DailyStatistics?
+
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.name = try container.decode(String.self, forKey: .name)
@@ -41,8 +40,9 @@ public struct Location: Codable, Hashable, Equatable, Identifiable, Sendable {
         self.location = try container.decode(LocationGeog.self, forKey: .location)
         self.metrics = (try? container.decode([LocationDataMetric].self, forKey: .metrics)) ?? []
         self.settings = (try container.decodeIfPresent(LocationSettings.self, forKey: .settings)) ?? .init(isEmpty: true)
+        self.statistics = try? container.decodeIfPresent(DailyStatistics.self, forKey: .statistics)
     }
-    
+
     public static func getArray(from data: USGSData) -> [Location] {
         var res: [Location] = []
         var sorted = data.innerData.sources.sorted(by: { $0.sourceInfo.siteName < $1.sourceInfo.siteName })
@@ -69,23 +69,24 @@ public struct Location: Codable, Hashable, Equatable, Identifiable, Sendable {
                 loc = after
             }
         }
-        
+
         return res
     }
-    
+
     public init(name: String, id: String, location: LocationGeog, metrics: [LocationDataMetric]) {
         self.name = name
         self.id = id
         self.location = location
         self.metrics = metrics
-        
+
         if let profile = SharedViewModel.shared.currentProfile, let gauge = profile.gauges.first(where: { $0.id == id }) {
             self.settings = gauge.settings
+            self.statistics = gauge.statistics
         } else {
             self.settings = LocationSettings(defaultSettingsFrom: metrics)
         }
     }
-    
+
     public static var sampleData: Location {
         let asset = NSDataAsset(name: "SampleUSGSData")!
         let data = asset.data
@@ -93,12 +94,12 @@ public struct Location: Codable, Hashable, Equatable, Identifiable, Sendable {
         dateFormatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSSXXXXX"
         dateFormatter.timeZone = TimeZone(identifier: "America/New_York")
         let dec = JSONDecoder()
-        
+
         dec.dateDecodingStrategy = .formatted(dateFormatter)
         let usgsData = try! dec.decode(USGSData.self, from: data)
         return Location.getArray(from: usgsData)[0]
     }
-    
+
     public func withUpdatedSettings(_ modification: (inout LocationSettings) -> Void) -> Location {
         var new = self
         modification(&new.settings)
@@ -109,7 +110,7 @@ public struct Location: Codable, Hashable, Equatable, Identifiable, Sendable {
 public enum USGSDataSeries: Codable, CaseIterable {
     case cfs
     case temp
-    
+
     public var descriptor: LocationDataMetricDescriptor {
         switch self {
         case .cfs:
@@ -118,7 +119,7 @@ public enum USGSDataSeries: Codable, CaseIterable {
             return .init(name: nil, description: nil, code: "00010")
         }
     }
-    
+
     public var conversion: ((LocationDataMetricValue) -> LocationDataMetricValue)? {
         switch self {
         case .temp:
@@ -127,7 +128,7 @@ public enum USGSDataSeries: Codable, CaseIterable {
             return nil
         }
     }
-    
+
     public var stringSuffix: String {
         switch self {
         case .temp:
@@ -136,7 +137,7 @@ public enum USGSDataSeries: Codable, CaseIterable {
             return ""
         }
     }
-    
+
     public var labelShort: String {
         switch self {
         case .temp:
@@ -145,84 +146,69 @@ public enum USGSDataSeries: Codable, CaseIterable {
             return "CFS"
         }
     }
-    
-    
+
+
     public static func CtoFconversion(data: LocationDataMetricValue) -> LocationDataMetricValue {
-        let temp = data.value
-        
-        // I hope this doesn't bite me in the butt.
-        let numTemp = Double(temp)!
-        
+        guard let numTemp = MetricKind.parseRaw(data.value) else { return data }
+
         let fahrConv = (numTemp * 9/5) + 32
         let fahrString = String(format: "%.1f", fahrConv)
-        
+
         return .init(value: fahrString, date: data.date)
     }
-    
-    
+
+
 }
 
 public struct LocationDataMetric: Codable, Hashable, Equatable, Sendable {
     public let descriptor: LocationDataMetricDescriptor
     public let value: [LocationDataMetricValue]
-    
-    var descriptorSpecificConversion: ((LocationDataMetricValue) -> LocationDataMetricValue)? {
-        return USGSDataSeries.allCases.map { el in
-            return (el.descriptor, el.conversion)
-        }.first(where: { $0.0 == descriptor })?.1
+
+    public var kind: MetricKind {
+        MetricKind.kind(for: descriptor)
     }
-    
+
+    public var points: [MetricPoint] {
+        let kind = self.kind
+        return value
+            .compactMap { el in MetricKind.parseRaw(el.value).map { MetricPoint(date: el.date, value: kind.convert($0)) } }
+            .sorted(by: { $0.date < $1.date })
+    }
+
+    public var latestPoint: MetricPoint? {
+        points.last
+    }
+
     public var descriptorSpecificValues: [LocationDataMetricValue] {
-        // perform a desired operation on certain descriptors (based on settings?)
-        return self.value.map { el in
-            if let conversion = self.descriptorSpecificConversion {
-                return conversion(el)
-            } else {
-                return el
-            }
-        }
+        points.map { LocationDataMetricValue(value: String($0.value), date: $0.date) }
     }
-    
+
     public var descriptorSpecificCurrentValue: Double? {
-        guard let latest = self.value.sorted(by: { $0.date > $1.date }).first else { return nil }
-        if let conversion = self.descriptorSpecificConversion {
-            return Double(conversion(latest).value)
-        }
-        return Double(latest.value)
+        latestPoint?.value
     }
-    
+
     public var descriptorSpecificCurrentValueString: String? {
-        guard let value = self.descriptorSpecificCurrentValue else { return nil }
-        if let predefinedSeries = USGSDataSeries.allCases.first(where: { $0.descriptor == self.descriptor }) {
-            return "\(value)\(predefinedSeries.stringSuffix)"
-        }
-        return "\(value)"
+        guard let value = descriptorSpecificCurrentValue else { return nil }
+        return kind.formatCompact(value)
     }
-    
+
     public var descriptorSpecificLabelShort: String {
-        if let predefinedSeries = USGSDataSeries.allCases.first(where: { $0.descriptor == self.descriptor }) {
-            return predefinedSeries.labelShort
-        }
-        return self.descriptor.name!
+        kind.shortLabel
     }
-    
+
 }
 
 public struct LocationDataMetricDescriptor: Codable, Equatable, Hashable, Sendable {
     public static func == (lhs: LocationDataMetricDescriptor, rhs: LocationDataMetricDescriptor) -> Bool {
         return lhs.code == rhs.code
     }
-    
+
     public let name: String?
     public let description: String?
     public let code: String
-    
+
     public var parsedLabel: String? {
-        
-        if let match = self.name?.split(separator: ",").first {
-            return String(match).trimmingCharacters(in: .whitespaces)
-        }
-        return nil
+        MetricKind.kind(for: self).displayName
     }
 }
 

@@ -18,7 +18,7 @@ public struct SmallWidgetView: View {
     public var body: some View {
         ZStack {
             VStack {
-                Text((data.settings.widgetSettings.titleOverride ?? data.name).uppercased())
+                Text(data.settings.widgetSettings.titleOverride ?? data.displayTitle)
                     .font(.caption)
                     .multilineTextAlignment(.center)
                     .bold()
@@ -123,8 +123,7 @@ public struct MediumWidgetView: View {
                 .frame(height: 75)
             }
             VStack(alignment: .center) {
-                Text((data.settings.widgetSettings.titleOverride ?? data.name)
-                    .uppercased())
+                Text(data.settings.widgetSettings.titleOverride ?? data.displayTitle)
                     .font(.system(size: 12, weight: .bold))
                     .multilineTextAlignment(.center)
                     .shadow(radius: 4)

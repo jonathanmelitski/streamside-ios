@@ -148,11 +148,14 @@ public class SharedViewModel: ObservableObject {
 
     @discardableResult
     @MainActor public func fetchLocationData(_ id: String) async throws -> Location {
+        async let statistics: DailyStatistics? = Self.isWidget ? nil : (try? await NetworkManager.shared.getDailyStatistics(siteId: id))
         let data = try await NetworkManager.shared.getUSGSData(for: id)
         let locations = Location.getArray(from: data)
-        guard let location = locations.first(where: { $0.id == id }) else { throw USGSDataError.locationNotFound }
+        guard var location = locations.first(where: { $0.id == id }) else { throw USGSDataError.locationNotFound }
+        if let statistics = await statistics {
+            location.statistics = statistics
+        }
         return location
-
     }
 
     enum USGSDataError: String, LocalizedError {

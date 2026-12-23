@@ -7,19 +7,19 @@
 
 import SwiftUI
 
-public struct CodableColor: Codable, Hashable, Equatable {
+public struct CodableColor: Codable, Hashable, Equatable, Sendable {
     public let red: CGFloat
     public let green: CGFloat
     public let blue: CGFloat
     public let alpha: CGFloat
-    
+
     public init(red: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat) {
         self.red = red
         self.green = green
         self.blue = blue
         self.alpha = alpha
     }
-    
+
     public init(from color: Color) {
         var red: CGFloat = 0
         var green: CGFloat = 0
@@ -37,7 +37,7 @@ public struct CodableColor: Codable, Hashable, Equatable {
             self.alpha = 1
         }
     }
-    
+
     public var toSwiftUIColor: Color {
         return Color(red: self.red, green: self.green, blue: self.blue, opacity: self.alpha)
     }

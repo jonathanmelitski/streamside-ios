@@ -33,7 +33,7 @@ struct WidgetSettingsView: View {
                 HStack {
                     Text("Title Override")
                     Spacer()
-                    TextField("Title Override", text: titleOverrideText, prompt: Text(location.name))
+                    TextField("Title Override", text: titleOverrideText, prompt: Text(location.displayTitle))
                         .textFieldStyle(.roundedBorder)
                         .multilineTextAlignment(.trailing)
                         .truncationMode(.middle)
@@ -141,7 +141,7 @@ struct WidgetSettingsView: View {
                     })
                     
                     HStack {
-                        Text(metric.descriptor.parsedLabel ?? "")
+                        Text(metric.kind.displayName)
                         Spacer()
                         if enabled.wrappedValue {
                             ColorPicker("", selection: color)
@@ -206,7 +206,7 @@ struct WidgetSettingsView: View {
                     })
                     
                     HStack {
-                        Text(metric.descriptor.parsedLabel ?? metric.descriptor.name ?? "Unknown Metric")
+                        Text(metric.kind.displayName)
                         if enabled.wrappedValue {
                             Spacer()
                             Button("Edit Label") {

@@ -7,150 +7,304 @@
 
 import SwiftUI
 import USGSShared
-import MapKit
 
 struct StreamConditionsFullscreenView: View {
     let viewContext: ViewContext
-    //@State var location: Location
-    
-    static let mainDimension: CGFloat = 140
-    @State var cameraPosition: MapCameraPosition
+
     @ObservedObject var vm = SharedViewModel.shared
-    
+    @State private var fetchedStatistics: DailyStatistics?
+
+    @State private var editingWidget = false
+    @State private var renaming = false
+    @State private var isEditingLayout = false
+    @State private var editingItem: LayoutItem?
+    @State private var editingSection: LayoutSection?
+    @State private var confirmingReset = false
+    @State private var mapPull = MapPullTracker()
+    @State private var showingMap = false
+    @Namespace private var mapTransition
+
     init(context: ViewContext) {
         self.viewContext = context
-        switch context {
-        case .favorite(let id):
-            if let location = SharedViewModel.shared.currentProfile?.gauges.first(where: { $0.id == id }) {
-                self.cameraPosition = .camera(.init(centerCoordinate: CLLocationCoordinate2D(latitude: location.location.latitude, longitude: location.location.longitude), distance: 5000))
-            } else {
-                self.cameraPosition = .automatic
-            }
-        case .search(let location):
-            self.cameraPosition = .camera(.init(centerCoordinate: CLLocationCoordinate2D(latitude: location.location.latitude, longitude: location.location.longitude), distance: 5000))
-        }
     }
-    
+
     enum ViewContext {
         case favorite(id: String)
         case search(location: Location)
     }
-    
-    
-    
-    var body: some View {
-        // Two-way body with divider. ultra thick
-        
-        var boundLocation: Binding<Location?> {
-            switch viewContext {
-            case .favorite(let id):
-                return Binding<Location?>(get: {
-                    return (SharedViewModel.shared.currentProfile?.gauges.first(where: { $0.id == id }))
-                }, set: { new in
-                    if let new, let locIdx = SharedViewModel.shared.currentProfile?.gauges.firstIndex(where: { $0.id == id }) {
-                        SharedViewModel.shared.currentProfile?.gauges[locIdx] = new
-                    }
-                })
-            case .search(let location):
-                return .constant(location)
-            }
+
+    private var locationId: String {
+        switch viewContext {
+        case .favorite(let id): id
+        case .search(let location): location.id
         }
-        
-        ZStack {
-            Map(position: $cameraPosition)
-                .ignoresSafeArea()
-                .disabled(true)
-                .blur(radius: 6)
+    }
+
+    private var savedLocation: Location? {
+        vm.currentProfile?.gauges.first(where: { $0.id == locationId })
+    }
+
+    private var location: Location? {
+        if let savedLocation {
+            return savedLocation
+        }
+        if case .search(let location) = viewContext {
+            return location
+        }
+        return nil
+    }
+
+    private var isFavorite: Bool {
+        savedLocation != nil
+    }
+
+    private var boundLocation: Binding<Location?> {
+        let id = locationId
+        return Binding<Location?>(get: {
+            SharedViewModel.shared.currentProfile?.gauges.first(where: { $0.id == id }) ?? location
+        }, set: { new in
+            if let new, let index = SharedViewModel.shared.currentProfile?.gauges.firstIndex(where: { $0.id == id }) {
+                SharedViewModel.shared.currentProfile?.gauges[index] = new
+            }
+        })
+    }
+
+    private var layoutBinding: Binding<PageLayout> {
+        let location = boundLocation
+        return Binding<PageLayout>(get: {
+            location.wrappedValue?.settings.dashboardSettings.effectiveLayout ?? .standard
+        }, set: { newLayout in
+            location.wrappedValue = location.wrappedValue?.withUpdatedSettings { settings in
+                settings.dashboardSettings.layout = newLayout
+                settings.dashboardSettings.displaySections = []
+            }
+        })
+    }
+
+    var body: some View {
+        if let location {
+            content(for: location)
+        } else {
+            ContentUnavailableView("Gage not found", systemImage: "water.waves")
+        }
+    }
+
+    private func content(for location: Location) -> some View {
+        let statistics = location.statistics ?? fetchedStatistics
+
+        return ScrollViewReader { proxy in
             ScrollView {
-                StreamConditionsDetailViewStack(location: boundLocation)
+                VStack(alignment: .leading, spacing: 0) {
+                    GageHeaderView(location: location,
+                                   pull: mapPull,
+                                   transitionNamespace: mapTransition) {
+                        showingMap = true
+                    }
+
+                    PageLayoutView(location: location,
+                                   statistics: statistics,
+                                   layout: layoutBinding,
+                                   canEdit: isFavorite,
+                                   isEditing: $isEditingLayout,
+                                   editItem: { item in
+                                       if item.kind != .overview {
+                                           editingItem = item
+                                       }
+                                   },
+                                   editSection: { section in
+                                       editingSection = section
+                                   })
+                    .padding(.horizontal, GageTheme.horizontalPadding)
+                    .padding(.top, 16)
+                    .padding(.bottom, 48)
+                }
+            }
+            .ignoresSafeArea(edges: .top)
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                max(0, -(geometry.contentOffset.y + geometry.contentInsets.top))
+            } action: { _, newValue in
+                mapPull.update(newValue)
+            }
+            .onScrollPhaseChange { oldPhase, newPhase in
+                if oldPhase == .interacting, newPhase != .interacting, mapPull.isArmed {
+                    showingMap = true
+                }
+            }
+            .sensoryFeedback(trigger: mapPull.isArmed) { _, armed in
+                armed ? .impact(weight: .medium) : nil
+            }
+            .fullScreenCover(isPresented: $showingMap) {
+                GageMapView(location: location)
+                    .navigationTransition(.zoom(sourceID: "gage-map", in: mapTransition))
+            }
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if isEditingLayout {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Menu {
+                            AddSectionMenuContent(location: location) { section in
+                                withAnimation(.snappy) {
+                                    layoutBinding.wrappedValue.appendSection(section)
+                                }
+                                if let firstID = section.rows.first?.items.first?.id {
+                                    Task { @MainActor in
+                                        try? await Task.sleep(for: .milliseconds(300))
+                                        withAnimation {
+                                            proxy.scrollTo(firstID, anchor: .center)
+                                        }
+                                    }
+                                }
+                            }
+                            Divider()
+                            Button("Reset layout", systemImage: "arrow.counterclockwise", role: .destructive) {
+                                confirmingReset = true
+                            }
+                        } label: {
+                            Label("Add section", systemImage: "plus")
+                        }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") {
+                            withAnimation(.snappy) {
+                                isEditingLayout = false
+                            }
+                        }
+                    }
+                } else {
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        Button {
+                            withAnimation {
+                                if isFavorite {
+                                    vm.removeFavoriteLocation(location.id)
+                                } else {
+                                    var favorite = location
+                                    favorite.statistics = favorite.statistics ?? fetchedStatistics
+                                    vm.addFavoriteLocation(favorite)
+                                }
+                            }
+                        } label: {
+                            Label(isFavorite ? "Remove from My Gages" : "Add to My Gages", systemImage: isFavorite ? "star.fill" : "star")
+                        }
+                        .sensoryFeedback(.success, trigger: isFavorite)
+
+                        if isFavorite {
+                            Menu {
+                                Button {
+                                    editingWidget = true
+                                } label: {
+                                    Label("Edit widget", systemImage: "widget.small")
+                                }
+                                Button {
+                                    renaming = true
+                                } label: {
+                                    Label("Rename gage", systemImage: "pencil")
+                                }
+                                Button {
+                                    withAnimation(.snappy) {
+                                        isEditingLayout = true
+                                    }
+                                } label: {
+                                    Label("Edit page", systemImage: "square.grid.2x2")
+                                }
+                            } label: {
+                                Label("More", systemImage: "ellipsis")
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationBarBackButtonHidden(isEditingLayout)
+            .sensoryFeedback(trigger: isEditingLayout) { _, editing in
+                editing ? .impact(weight: .medium) : nil
+            }
+            .onChange(of: isFavorite) {
+                if !isFavorite {
+                    isEditingLayout = false
+                }
+            }
+            .sheet(item: $editingSection) { section in
+                EditSectionSheet(section: section, location: location) { title, metricCode in
+                    withAnimation(.snappy) {
+                        let previous = section.metricCode.flatMap { code in location.metrics.first(where: { $0.descriptor.code == code })?.kind }
+                        let next = metricCode.flatMap { code in location.metrics.first(where: { $0.descriptor.code == code })?.kind }
+                        layoutBinding.wrappedValue.setReading(metricCode, forSection: section.id)
+                        layoutBinding.wrappedValue.updateSection(section.id) { updated in
+                            updated.title = title
+                            if let next, metricCode != section.metricCode {
+                                updated.icon = next.symbol
+                                if title == previous?.displayName {
+                                    updated.title = next.displayName
+                                }
+                            }
+                        }
+                    }
+                } remove: {
+                    withAnimation(.snappy) {
+                        layoutBinding.wrappedValue.removeSection(section.id)
+                    }
+                }
+            }
+            .sheet(item: $editingItem) { item in
+                EditBlockSheet(item: item, location: location, statistics: statistics) { updated in
+                    withAnimation(.snappy) {
+                        layoutBinding.wrappedValue.update(updated.id) { $0 = updated }
+                    }
+                }
+            }
+            .confirmationDialog("Reset this page to the default layout?", isPresented: $confirmingReset, titleVisibility: .visible) {
+                Button("Reset layout", role: .destructive) {
+                    withAnimation(.snappy) {
+                        boundLocation.wrappedValue = boundLocation.wrappedValue?.withUpdatedSettings { settings in
+                            settings.dashboardSettings.layout = nil
+                            settings.dashboardSettings.displaySections = []
+                        }
+                    }
+                }
+            }
+            .sheet(isPresented: $editingWidget) {
+                WidgetEditorSheet(location: boundLocation)
+            }
+            .sheet(isPresented: $renaming) {
+                RenameGageSheet(location: boundLocation)
+            }
+            .task(id: location.id) {
+                guard location.statistics == nil else { return }
+                fetchedStatistics = try? await NetworkManager.shared.getDailyStatistics(siteId: location.id)
+                if let fetchedStatistics, isFavorite {
+                    boundLocation.wrappedValue?.statistics = fetchedStatistics
+                }
             }
         }
     }
 }
 
-struct StreamConditionsDetailViewStack: View {
+struct WidgetEditorSheet: View {
     @Binding var location: Location?
-    @State var editingWidget: Bool = false
-    
-    @ObservedObject var vm = SharedViewModel.shared
-    
+    @Environment(\.dismiss) private var dismiss
+
     var body: some View {
-        if let location {
-            VStack(alignment: .center, spacing: 16) {
-                HStack {
-                    Spacer()
-                    VStack(alignment: .center) {
-                        Group {
-                            if let (river, location, state) = location.tupledName {
-                                Text(river)
-                                    .font(.largeTitle)
-                                    .bold()
-                                if let state {
-                                    Text("\(location), \(state)")
-                                        .font(.headline)
-                                } else {
-                                    Text("\(location)")
-                                        .font(.headline)
-                                }
-                            }
-                        }
-                        .multilineTextAlignment(.center)
-                    }
-                    .padding()
-                    Spacer()
-                }
-                .background {
-                    RoundedRectangle(cornerRadius: 16)
-                        .foregroundStyle(.thickMaterial)
-                }
-                
-                
-                HStack(spacing: 16) {
-                    DetailViewActionButton(systemName: "widget.small", text: "Edit Widget") {
-                        withAnimation {
-                            editingWidget = true
-                        }
-                    }
-                    DetailViewActionButton(
-                        systemName: (vm.currentProfile?.gauges.contains(where: { $0.id == location.id }) ?? false) ? "star.fill" : "star",
-                        text: (vm.currentProfile?.gauges.contains(where: { $0.id == location.id }) ?? false) ? "Remove Favorite" : "Add Favorite") {
-                            if vm.currentProfile?.gauges.contains(where: { $0.id == location.id }) ?? false {
-                                vm.removeFavoriteLocation(location.id)
-                            } else {
-                                vm.addFavoriteLocation(location)
-                            }
-                    }
-                    DetailViewActionButton(systemName: "info.circle.text.page", text: "Edit This Page") {
-                        
-                    }
-                    
-                }
-                
-                DashboardView(location: $location)
-                
-                Spacer()
-            }
-            .padding(.horizontal)
-            .sheet(isPresented: $editingWidget) {
+        NavigationStack {
+            if let location {
                 VStack {
                     TabView {
                         VStack {
                             MediumWidgetView(data: location)
                                 .padding()
                                 .background {
-                                    RoundedRectangle(cornerRadius: 24)
+                                    RoundedRectangle(cornerRadius: 24, style: .continuous)
                                         .fill(LinearGradient(colors: [location.settings.widgetSettings.topColor.toSwiftUIColor, location.settings.widgetSettings.bottomColor.toSwiftUIColor], startPoint: .top, endPoint: .bottom))
                                 }
                                 .frame(height: 150)
                                 .shadow(radius: 8)
                             Spacer()
                         }
-                        
+
                         VStack {
                             SmallWidgetView(data: location)
                                 .padding()
                                 .background {
-                                    RoundedRectangle(cornerRadius: 24)
+                                    RoundedRectangle(cornerRadius: 24, style: .continuous)
                                         .fill(LinearGradient(colors: [location.settings.widgetSettings.topColor.toSwiftUIColor, location.settings.widgetSettings.bottomColor.toSwiftUIColor], startPoint: .top, endPoint: .bottom))
                                 }
                                 .frame(width: 150, height: 150)
@@ -161,83 +315,42 @@ struct StreamConditionsDetailViewStack: View {
                     .tabViewStyle(.page(indexDisplayMode: .always))
                     .indexViewStyle(.page(backgroundDisplayMode: .always))
                     .frame(height: 175)
-                    
+
                     ScrollView {
                         WidgetSettingsView(location: $location)
                     }
                 }
                 .padding()
-                .overlay {
-                    VStack {
-                        HStack {
-                            Spacer()
-                            Group {
-                                if #available(iOS 26, *) {
-                                    Button {
-                                        withAnimation {
-                                            editingWidget = false
-                                        }
-                                    } label: {
-                                        Text("Done")
-                                            .padding(4)
-                                    }
-                                    .buttonStyle(.glassProminent)
-                                } else {
-                                    Button {
-                                        withAnimation {
-                                            editingWidget = false
-                                        }
-                                    } label: {
-                                        Text("Done")
-                                            .padding(4)
-                                    }
-                                    .buttonStyle(.borderedProminent)
-                                }
-                            }
-                            .font(.headline)
-                            .padding(16)
-                        }
-                        Spacer()
+                .navigationTitle("Edit widget")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }
                     }
                 }
-        }
-            
-            
-        }
-    }
-}
-
-struct DetailViewActionButton: View {
-    let systemName: String
-    let text: String
-    let action: () -> ()
-    
-    var body: some View {
-        Button {
-            action()
-        } label: {
-            ZStack {
-                RoundedRectangle(cornerRadius: 16)
-                    .foregroundStyle(.thickMaterial)
-                HStack(alignment: .center, spacing: 8) {
-                    Image(systemName: systemName)
-                    Text(text)
-                }
-                .font(.caption)
-                .padding(8)
             }
-            
-            
         }
     }
 }
 
+@MainActor
+private func seedPreview(favorite: Bool, statistics: DailyStatistics) -> Location {
+    var location = Location.sampleData
+    location.statistics = statistics
+    SharedViewModel.shared.currentProfile = favorite ? Profile(gauges: [location], markers: []) : .empty
+    return location
+}
 
+#Preview("Favorite, with normal ranges") {
+    let location = seedPreview(favorite: true, statistics: .sample)
+    NavigationStack {
+        StreamConditionsFullscreenView(context: .favorite(id: location.id))
+    }
+}
 
-//#Preview {
-//    NavigationView {
-//        StreamConditionsFullscreenView(location: Location.sampleData)
-//    }
-//}
-
-
+#Preview("Search, no statistics") {
+    let location = seedPreview(favorite: false, statistics: .empty)
+    NavigationStack {
+        StreamConditionsFullscreenView(context: .search(location: location))
+    }
+}
