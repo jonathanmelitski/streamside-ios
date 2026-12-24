@@ -30,7 +30,7 @@ struct RootView: View {
             if usesPanel {
                 SheetContent()
                     .frame(width: Self.panelWidth)
-                    .background(.regularMaterial)
+                    .background(Color(uiColor: .systemBackground))
                     .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                     .shadow(color: .black.opacity(0.15), radius: 12, y: 4)
                     .padding([.leading, .vertical], 16)
@@ -48,6 +48,7 @@ struct RootView: View {
                 // and pulling down from the top of the page lowers it again.
                 .presentationContentInteraction(.resizes)
                 .presentationDragIndicator(.visible)
+                .presentationBackground(Color(uiColor: .systemBackground))
                 .interactiveDismissDisabled()
                 .environment(router)
         }

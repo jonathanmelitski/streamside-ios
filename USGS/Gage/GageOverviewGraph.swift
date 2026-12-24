@@ -14,7 +14,23 @@ struct GageOverviewGraph: View {
     var options = GraphOptions()
     var height: CGFloat = 170
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedDate: Date?
+    /// The part of the graph that's zoomed in on. Nil shows all of it.
+    @State private var zoom: GraphWindow?
+    @State private var pinch: Pinch?
+    @State private var calloutSize: CGSize = .zero
+
+    /// Above the plot, for the callout while scrubbing and the zoom controls otherwise.
+    private static let topBarHeight: CGFloat = 44
+    /// Room for the dot on the latest reading.
+    private static let endPadding: CGFloat = 8
+
+    /// What a pinch started from.
+    private struct Pinch {
+        let length: TimeInterval
+        let date: Date
+    }
 
     private struct BandPoint: Identifiable {
         var id: Date { date }
@@ -46,9 +62,17 @@ struct GageOverviewGraph: View {
         return result
     }
 
-    private func selectedPoint(in points: [MetricPoint]) -> MetricPoint? {
+    private func fullWindow(for points: [MetricPoint]) -> GraphWindow {
+        guard let first = points.first, let last = points.last, last.date > first.date else {
+            return GraphWindow(start: .now.addingTimeInterval(-GraphWindow.shortest), length: GraphWindow.shortest)
+        }
+        return GraphWindow(start: first.date, length: last.date.timeIntervalSince(first.date))
+    }
+
+    private func selectedPoint(in points: [MetricPoint], window: GraphWindow) -> MetricPoint? {
         guard let selectedDate else { return nil }
-        return points.min(by: { abs($0.date.timeIntervalSince(selectedDate)) < abs($1.date.timeIntervalSince(selectedDate)) })
+        return points.filter { window.range.contains($0.date) }
+            .min(by: { abs($0.date.timeIntervalSince(selectedDate)) < abs($1.date.timeIntervalSince(selectedDate)) })
     }
 
     private func yDomain(points: [MetricPoint], band: [BandPoint]) -> ClosedRange<Double> {
@@ -78,9 +102,11 @@ struct GageOverviewGraph: View {
         let forecastLine: [MetricPoint] = forecast.isEmpty ? [] : Array(points.suffix(1)) + forecast
         let band = bandPoints(for: points) + bandPoints(for: forecast)
         let domain = yDomain(points: allPoints, band: band)
-        let selected = selectedPoint(in: allPoints)
+        let full = fullWindow(for: allPoints)
+        let window = zoom?.limited(to: full) ?? full
+        let axis = GraphTimeAxis(window: window)
+        let selected = selectedPoint(in: allPoints, window: window)
         let isForecastSelected = selected.map { point in forecast.contains(point) } ?? false
-        let visibleDays = forecast.last.map { Double(options.days) + $0.date.timeIntervalSinceNow / (24 * 60 * 60) } ?? Double(options.days)
 
         Chart {
             bandMarks(band)
@@ -88,28 +114,24 @@ struct GageOverviewGraph: View {
             readingMarks(points)
             forecastMarks(forecastLine)
             nowMark(hidden: selected != nil)
-            selectionMarks(selected, isForecast: isForecastSelected)
+            selectionMarks(selected)
         }
+        // The value scale stays the same at every zoom, so a small wobble never looks like a flood.
         .chartYScale(domain: domain)
-        .chartXSelection(value: $selectedDate)
+        .chartXScale(domain: window.range, range: .plotDimension(startPadding: 0, endPadding: Self.endPadding))
+        .chartPlotStyle { plot in
+            plot.clipped()
+        }
         .chartXAxis {
-            if visibleDays <= 2 {
-                AxisMarks(values: .stride(by: .hour, count: 6)) { _ in
-                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
-                        .foregroundStyle(Color.secondary.opacity(0.25))
-                    AxisValueLabel(format: .dateTime.hour())
-                }
-            } else if visibleDays > 8 {
-                AxisMarks(values: .stride(by: .day, count: 2)) { _ in
-                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
-                        .foregroundStyle(Color.secondary.opacity(0.25))
-                    AxisValueLabel(format: .dateTime.weekday(.abbreviated))
-                }
-            } else {
-                AxisMarks(values: .stride(by: .day)) { _ in
-                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
-                        .foregroundStyle(Color.secondary.opacity(0.25))
-                    AxisValueLabel(format: .dateTime.weekday(.abbreviated), centered: true)
+            AxisMarks(values: axis.lines) { _ in
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
+                    .foregroundStyle(Color.secondary.opacity(0.25))
+            }
+            AxisMarks(values: axis.labels) { value in
+                AxisValueLabel(anchor: .top) {
+                    if let date = value.as(Date.self) {
+                        Text(axis.label(for: date))
+                    }
                 }
             }
         }
@@ -120,11 +142,142 @@ struct GageOverviewGraph: View {
                 AxisValueLabel()
             }
         }
+        .chartOverlay { proxy in
+            GeometryReader { geometry in
+                if let anchor = proxy.plotFrame {
+                    let plot = geometry[anchor]
+                    touchArea(width: plot.width, full: full)
+                        .frame(width: plot.width, height: plot.height)
+                        .offset(x: plot.minX, y: plot.minY)
+                    if let selected, let x = proxy.position(forX: selected.date) {
+                        callout(for: selected, isForecast: isForecastSelected, x: plot.minX + x, plot: plot, width: geometry.size.width)
+                    }
+                }
+            }
+        }
         .frame(height: height)
-        .padding(.top, 36)
+        .padding(.top, Self.topBarHeight)
+        .overlay(alignment: .top) {
+            let showsZoomBar = zoom != nil && selected == nil
+            ZStack {
+                if showsZoomBar {
+                    zoomBar(for: window)
+                        .transition(.opacity)
+                }
+            }
+            .animation(.easeOut(duration: 0.15), value: showsZoomBar)
+        }
         .sensoryFeedback(.selection, trigger: selected?.date)
         .accessibilityLabel("\(status.kind.displayName), past \(options.days == 1 ? "day" : "\(options.days) days")\(status.outlook.map { ". \($0.sentence)" } ?? "")")
+        .accessibilityZoomAction { action in
+            let factor = action.direction == .zoomIn ? 0.5 : 2
+            let zoomed = window.zoomed(toLength: window.length * factor, keeping: window.date(at: 0.5), at: 0.5, within: full)
+            zoom = zoomed.length < full.length ? zoomed : nil
+        }
     }
+
+    // MARK: Touch
+
+    /// With the whole graph showing there's nowhere to scroll, so a drag scrubs. Zoomed in, a drag scrolls, and touching
+    /// and holding first scrubs. Holding works the same way at every zoom.
+    private func touchArea(width: CGFloat, full: GraphWindow) -> some View {
+        let timeWidth = max(width - Self.endPadding, 1)
+
+        func fraction(_ x: CGFloat) -> Double {
+            Double(min(max(x / timeWidth, 0), 1))
+        }
+
+        /// Read at the time of the touch, since several can arrive before the graph redraws.
+        func current() -> GraphWindow {
+            zoom?.limited(to: full) ?? full
+        }
+
+        return Color.clear
+            .contentShape(Rectangle())
+            .gesture(GraphPanGesture { phase in
+                guard pinch == nil else { return }
+                switch phase {
+                case .changed(let x, let change):
+                    if zoom == nil {
+                        selectedDate = current().date(at: fraction(x))
+                    } else {
+                        let window = current()
+                        zoom = window.shifted(by: -Double(change / timeWidth) * window.length).limited(to: full)
+                    }
+                case .ended(let velocity):
+                    selectedDate = nil
+                    guard zoom != nil, !reduceMotion, abs(velocity) > 50 else { return }
+                    // Carries on at the finger's speed and slows to a stop.
+                    let distance = Double(velocity / timeWidth) * 0.21
+                    withAnimation(.timingCurve(0.215, 0.61, 0.355, 1, duration: 0.6)) {
+                        let window = current()
+                        zoom = window.shifted(by: -distance * window.length).limited(to: full)
+                    }
+                }
+            })
+            .gesture(GraphPinchGesture { phase in
+                switch phase {
+                case .began(let x):
+                    selectedDate = nil
+                    pinch = Pinch(length: current().length, date: current().date(at: fraction(x)))
+                case .changed(let x, let scale):
+                    guard let pinch, scale > 0 else { return }
+                    zoom = current().zoomed(toLength: pinch.length / Double(scale), keeping: pinch.date, at: fraction(x), within: full)
+                case .ended:
+                    pinch = nil
+                    // Close enough to the whole graph to mean it.
+                    if current().length > full.length * 0.95 {
+                        withAnimation(.snappy) { zoom = nil }
+                    }
+                }
+            })
+            .gesture(GraphHoldGesture { x in
+                guard pinch == nil else { return }
+                selectedDate = x.map { current().date(at: fraction($0)) }
+            })
+            .accessibilityHidden(true)
+    }
+
+    // MARK: Above the plot
+
+    /// The hours on the axis don't say which day they're in, so the dates are here.
+    private func zoomBar(for window: GraphWindow) -> some View {
+        HStack(spacing: 8) {
+            Text((window.start..<window.end).formatted(.interval.weekday(.abbreviated).month(.abbreviated).day()))
+                .font(.subheadline.weight(.medium))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            Spacer(minLength: 0)
+            Button {
+                withAnimation(.snappy) { zoom = nil }
+            } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.footnote.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 32, height: 32)
+                    .background(Color(uiColor: .tertiarySystemFill), in: Circle())
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Show full graph")
+        }
+        .frame(height: Self.topBarHeight)
+    }
+
+    /// Drawn over the chart rather than in it, where the plot's edges would cut it off.
+    private func callout(for point: MetricPoint, isForecast: Bool, x: CGFloat, plot: CGRect, width: CGFloat) -> some View {
+        let half = calloutSize.width / 2
+        return SelectionCallout(kind: status.kind, point: point, isForecast: isForecast)
+            .fixedSize()
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { calloutSize = $0 }
+            .position(x: max(half, min(x, width - half)), y: plot.minY - 4 - calloutSize.height / 2)
+            .allowsHitTesting(false)
+    }
+
+    // MARK: Marks
 
     @ChartContentBuilder
     private func bandMarks(_ band: [BandPoint]) -> some ChartContent {
@@ -191,14 +344,11 @@ struct GageOverviewGraph: View {
     }
 
     @ChartContentBuilder
-    private func selectionMarks(_ selected: MetricPoint?, isForecast: Bool) -> some ChartContent {
+    private func selectionMarks(_ selected: MetricPoint?) -> some ChartContent {
         if let selected {
             RuleMark(x: .value("Selected", selected.date))
                 .foregroundStyle(Color.secondary.opacity(0.5))
                 .lineStyle(StrokeStyle(lineWidth: 1))
-                .annotation(position: .top, spacing: 4, overflowResolution: .init(x: .fit(to: .chart), y: .disabled)) {
-                    SelectionCallout(kind: status.kind, point: selected, isForecast: isForecast)
-                }
             PointMark(x: .value("Date", selected.date), y: .value(status.kind.displayName, selected.value))
                 .foregroundStyle(lineColor)
                 .symbolSize(60)

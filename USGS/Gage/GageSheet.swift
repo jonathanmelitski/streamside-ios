@@ -69,7 +69,7 @@ struct GageSheet: View {
 
             Spacer(minLength: 8)
 
-            HStack(spacing: 0) {
+            HStack(alignment: .center, spacing: 0) {
                 if isSaved {
                     Button {
                         router.modal = .widgetEditor(id)
@@ -99,12 +99,11 @@ struct GageSheet: View {
                         headerIcon("Add to My Gages", symbol: "star")
                     }
                 }
+
+                CloseButton { router.close() }
             }
             .labelStyle(.iconOnly)
             .font(.title3)
-            .padding(.top, -6)
-
-            CloseButton { router.close() }
         }
         .padding(.horizontal, GageTheme.horizontalPadding)
         .padding(.top, 20)
