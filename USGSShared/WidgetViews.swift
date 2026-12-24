@@ -48,11 +48,6 @@ private extension Location {
               series.showsForecast ?? true else { return [] }
         return upcomingForecast(forCode: metric.descriptor.code, latest: metric.latestPoint)
     }
-
-    func widgetOutlook(for metric: LocationDataMetric) -> ForecastOutlook? {
-        guard let latest = metric.latestPoint else { return nil }
-        return ForecastOutlook(latest: latest, forecast: widgetForecast(for: metric), kind: metric.kind)
-    }
 }
 
 public struct SmallWidgetView: View {
@@ -161,14 +156,6 @@ public struct MediumWidgetView: View {
                             Text(label)
                                 .font(.system(size: 12, weight: .bold))
                                 .shadow(radius: 4)
-                            if let outlook = data.widgetOutlook(for: metric) {
-                                Label(outlook.shortText, systemImage: outlook.symbol)
-                                    .labelStyle(.titleAndIcon)
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.7)
-                                    .shadow(radius: 4)
-                            }
                         }
                         Spacer()
                     }
