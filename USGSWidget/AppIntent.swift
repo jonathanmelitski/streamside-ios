@@ -46,7 +46,8 @@ extension Location: AppEntity {
         }
                 
         public func defaultResult() async -> Location? {
-            nil
+            SharedViewModel.shared.reloadCachedProfile()
+            return SharedViewModel.shared.currentProfile?.gauges.first
         }
     }
     

@@ -109,16 +109,6 @@ public struct ForecastOutlook: Hashable, Sendable {
         }
     }
 
-    public var shortText: String {
-        let day = point.date.formatted(dayFormat)
-        return switch direction {
-        case .peak: "Peak \(valueText) \(day)"
-        case .rise: "\(valueText) by \(day)"
-        case .fall: "\(valueText) by \(day)"
-        case .steady: "Holding steady"
-        }
-    }
-
     private var dayFormat: Date.FormatStyle {
         // A weekday alone is ambiguous once the forecast runs close to a week out.
         point.date.timeIntervalSinceNow > 6 * 24 * 60 * 60

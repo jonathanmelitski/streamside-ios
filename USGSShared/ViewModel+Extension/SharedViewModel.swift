@@ -23,8 +23,6 @@ public class SharedViewModel: ObservableObject {
     static let profileBackupKey = "USGSApp-Profile-Backup"
     static let legacyMigrationPendingKey = "USGSApp-LegacyMigrationPending"
 
-    @Published public var selectedTab: SharedViewModel.Tab = .conditions
-    @Published public var nav: NavigationPath = .init()
     @Published public var allLocations: [BasicLocation] = []
 
     @Published public var currentProfile: Profile? = nil
@@ -43,6 +41,11 @@ public class SharedViewModel: ObservableObject {
     var widgetReloader: (any Cancellable)? = nil
     @MainActor private var refreshTask: Task<Void, Never>?
     @MainActor private var statisticsInFlight: Set<String> = []
+    @MainActor private var recordsRequested: Set<String> = []
+    /// Statistics that arrived before the rest of their gage, kept back so the page appears all at once.
+    @MainActor private var heldStatistics: [String: DailyStatistics] = [:]
+    /// Past years are usually the last to arrive, but readings shouldn't wait on them forever.
+    private static let statisticsPatience: TimeInterval = 10
 
     init() {
         guard !Self.isWidget else { return }
@@ -140,10 +143,6 @@ public class SharedViewModel: ObservableObject {
         GageSnapshot.delete(id: id)
     }
 
-    public enum Tab {
-        case conditions, fish, trips, maps
-    }
-
     // MARK: Saved gages
 
     /// Brings saved gages up to date, first from anything the widget has loaded, then from the network for those still
@@ -203,29 +202,43 @@ public class SharedViewModel: ObservableObject {
 
     // MARK: Single gages
 
-    /// Loads a gage that may not be saved. Its name and place show immediately through `previews`, and the rest is
-    /// filled in as each part arrives.
+    /// Loads a gage that may not be saved. Its name and place show immediately through `previews`. Readings, forecast
+    /// and past years load at the same time and are published together, so nothing on the page moves once it's there.
     @MainActor public func loadGage(_ location: Location) {
         let id = location.id
         guard loadStates[id] != .loading else { return }
         var preview = self.currentProfile?.gauges.first(where: { $0.id == id }) ?? previews[id] ?? location
         preview.settings = LocationSettings(defaultSettingsFrom: preview.metrics)
         previews[id] = preview
-        loadStatisticsIfNeeded(for: id)
-        guard let current = previews[id], current.needsRefresh else { return }
+        guard preview.needsRefresh else {
+            loadStatisticsIfNeeded(for: id)
+            return
+        }
 
+        // Set first, so statistics know to wait for the rest.
         loadStates[id] = .loading
+        loadStatisticsIfNeeded(for: id)
+        let deadline = Date.now.addingTimeInterval(Self.statisticsPatience)
         Task { @MainActor in
             async let forecasts = GageLoader.forecasts(for: [id])
-            let readings = await GageLoader.readings(for: [id], known: [id: current.metrics])
+            let readings = await GageLoader.readings(for: [id], known: [id: preview.metrics])
             if let metrics = readings[id] {
-                update(id) { $0.applyReadings(metrics, fetchedAt: .now) }
+                let forecast = await forecasts[id]
+                while statisticsInFlight.contains(id), Date.now < deadline {
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+                let statistics = heldStatistics.removeValue(forKey: id)
+                update(id) {
+                    $0.applyReadings(metrics, fetchedAt: .now)
+                    if let forecast { $0.forecast = forecast }
+                    if let statistics { $0.statistics = statistics }
+                }
                 loadStates[id] = nil
             } else {
+                if let statistics = heldStatistics.removeValue(forKey: id) {
+                    update(id) { $0.statistics = statistics }
+                }
                 loadStates[id] = .failed
-            }
-            if let forecast = await forecasts[id] {
-                update(id) { $0.forecast = forecast }
             }
             if let saved = self.currentProfile?.gauges.first(where: { $0.id == id }) {
                 await GageSnapshot(saved)?.save(id: id)
@@ -233,14 +246,24 @@ public class SharedViewModel: ObservableObject {
         }
     }
 
-    /// Normal ranges come from a slow service but almost never change, so they load once and nothing waits for them.
+    /// Past years come from a slow service but almost never change, so they load once. A gage opening for the first time
+    /// waits for them, up to a point.
     @MainActor public func loadStatisticsIfNeeded(for id: String) {
         let location = self.currentProfile?.gauges.first(where: { $0.id == id }) ?? previews[id]
-        guard let location, location.statistics == nil, !statisticsInFlight.contains(id) else { return }
+        guard let location, !statisticsInFlight.contains(id) else { return }
+        if let statistics = location.statistics {
+            // Saved before record highs and lows were kept. Tried once per launch, as some gages have none.
+            guard !statistics.byParameter.isEmpty, !statistics.hasRecords, !recordsRequested.contains(id) else { return }
+            recordsRequested.insert(id)
+        }
         statisticsInFlight.insert(id)
         Task { @MainActor in
             if let statistics = try? await NetworkManager.shared.getDailyStatistics(siteId: id) {
-                update(id) { $0.statistics = statistics }
+                if loadStates[id] == .loading {
+                    heldStatistics[id] = statistics
+                } else {
+                    update(id) { $0.statistics = statistics }
+                }
             }
             statisticsInFlight.remove(id)
         }

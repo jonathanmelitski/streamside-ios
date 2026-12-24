@@ -12,6 +12,7 @@ import USGSShared
 struct GageOverviewGraph: View {
     let status: GageStatus
     var options = GraphOptions()
+    var height: CGFloat = 170
 
     @State private var selectedDate: Date?
 
@@ -119,7 +120,7 @@ struct GageOverviewGraph: View {
                 AxisValueLabel()
             }
         }
-        .frame(height: 170)
+        .frame(height: height)
         .padding(.top, 36)
         .sensoryFeedback(.selection, trigger: selected?.date)
         .accessibilityLabel("\(status.kind.displayName), past \(options.days == 1 ? "day" : "\(options.days) days")\(status.outlook.map { ". \($0.sentence)" } ?? "")")

@@ -16,13 +16,13 @@ struct CoordinateDetailView: View {
     @State var selectedColor: Color
     @State var selectedIcon: String
     @FocusState var titleTextFocused: Bool
-    @Environment(\.dismiss) private var dismiss
+    let onDelete: () -> Void
     
-    init(coordinate: UserSavedCoordinate) {
+    init(coordinate: UserSavedCoordinate, onDelete: @escaping () -> Void) {
+        self.onDelete = onDelete
         self.coordinate = coordinate
         self.selectedColor = coordinate.color.toSwiftUIColor
         self.selectedIcon = coordinate.iconString
-        self.titleTextFocused = coordinate.name == ""
     }
     
     var body: some View {
@@ -49,7 +49,7 @@ struct CoordinateDetailView: View {
                     }
                     .buttonStyle(.plain)
                     Group {
-                        TextField("Location Name", text: $coordinate.name, prompt: Text("New Location"), axis: .vertical)
+                        TextField("Location Name", text: $coordinate.name, prompt: Text("Name this place"), axis: .vertical)
                             .submitLabel(.done)
                             .textFieldStyle(.plain)
                             .multilineTextAlignment(.leading)
@@ -62,18 +62,16 @@ struct CoordinateDetailView: View {
                             }
                             
                     }
-                    .font(.largeTitle)
+                    .font(.title)
                     .bold()
                     Spacer()
                 }
                 Spacer()
-                Button("Delete Location") {
-                    withAnimation {
-                        vm.deleteCoordinate(coordinate: coordinate)
-                        dismiss()
-                    }
-                    
+                Button("Delete place", role: .destructive) {
+                    vm.deleteCoordinate(coordinate: coordinate)
+                    onDelete()
                 }
+                .frame(minHeight: 44)
             }
             if editingIcon {
                 Color.black.opacity(0.000001)
@@ -130,6 +128,12 @@ struct CoordinateDetailView: View {
                     Spacer()
                 }
                 
+            }
+        }
+        .onAppear {
+            // A place that was just saved still needs a name.
+            if coordinate.name.isEmpty {
+                titleTextFocused = true
             }
         }
         .onChange(of: selectedColor) {

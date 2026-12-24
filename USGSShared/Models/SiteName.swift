@@ -101,6 +101,9 @@ public struct SiteName: Hashable, Sendable {
             return token
         }
         let lower = token.lowercased()
+        if lower.first?.isNumber == true {
+            return lower
+        }
         var result = lower.capitalized
         if lower.hasPrefix("mc"), lower.count > 2 {
             let rest = lower.dropFirst(2)

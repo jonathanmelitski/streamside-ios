@@ -31,12 +31,18 @@ import USGSShared
 
 struct Provider: AppIntentTimelineProvider {
     func snapshot(for configuration: ConfigurationAppIntent, in context: Context) async -> SimpleEntry {
-        return SimpleEntry(date: Date(), data: Location.sampleData)
+        // Shown while choosing a widget, so use one of the person's own gages when they have any.
+        SharedViewModel.shared.reloadCachedProfile()
+        let gages = SharedViewModel.shared.currentProfile?.gauges ?? []
+        let gage = gages.first(where: { $0.id == configuration.location?.id }) ?? gages.first
+        return SimpleEntry(date: Date(), data: gage ?? Location.sampleData)
     }
     
     func timeline(for configuration: ConfigurationAppIntent, in context: Context) async -> Timeline<SimpleEntry> {
         var fetchedData: Location?
-        if let id = configuration.location?.id {
+        // A widget nobody has configured yet shows the first saved gage.
+        SharedViewModel.shared.reloadCachedProfile()
+        if let id = configuration.location?.id ?? SharedViewModel.shared.currentProfile?.gauges.first?.id {
             fetchedData = await SharedViewModel.locationForWidget(id: id)
         }
         
@@ -79,7 +85,7 @@ struct USGS_WidgetEntryView : View {
                     .bold()
                     .font(.title2)
                 Divider()
-                Text("Select the widget location in this widget's settings.")
+                Text("Save a gage in Streamside to see it here.")
                     .font(.caption)
             }
             .foregroundStyle(.white)

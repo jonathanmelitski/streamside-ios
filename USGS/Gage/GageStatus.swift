@@ -39,7 +39,6 @@ struct GageStatus {
     let trend: GageTrend?
     let condition: GageCondition?
     let percentilesToday: DailyPercentiles?
-    let yearsOfRecord: ClosedRange<Int>?
     let forecast: [MetricPoint]
     let outlook: ForecastOutlook?
     private let statistics: DailyStatistics?
@@ -55,7 +54,6 @@ struct GageStatus {
         self.statistics = statistics
         self.forecast = forecast
         self.outlook = latest.flatMap { ForecastOutlook(latest: $0, forecast: forecast, kind: kind) }
-        self.yearsOfRecord = statistics?.yearsOfRecord[kind.code]
         self.trend = latest.flatMap { Self.trend(points: points, latest: $0, thresholds: kind.trendThresholds) }
 
         if let latest, let percentiles = statistics?.percentiles(for: kind.code, on: latest.date)?.converted(kind.convert) {
@@ -80,6 +78,48 @@ struct GageStatus {
         guard let percentiles = statistics?.percentiles(for: kind.code, on: date)?.converted(kind.convert),
               let low = percentiles.p25, let high = percentiles.p75, low <= high else { return nil }
         return low...high
+    }
+
+    func typical(on date: Date) -> Double? {
+        statistics?.percentiles(for: kind.code, on: date)?.converted(kind.convert).p50
+    }
+
+    struct Comparison {
+        /// "12×", "30%", "3.20 ft" or "Typical".
+        let amount: String
+        /// "the typical flow" or "above typical". Nil when the amount says it all.
+        let phrase: String?
+        /// "for December 24"
+        let date: String
+
+        var headline: String {
+            [amount, phrase].compactMap { $0 }.joined(separator: " ")
+        }
+    }
+
+    /// How far the reading is from typical for the date. Only flow can be a multiple: gage height and temperature have an
+    /// arbitrary zero, so twice as much would mean nothing.
+    var comparison: Comparison? {
+        guard let latest, let typical = percentilesToday?.p50 else { return nil }
+        let date = "for \(latest.date.formatted(.dateTime.month(.wide).day()))"
+        let same = Comparison(amount: "Typical", phrase: nil, date: date)
+
+        if case .flow = kind.wording, typical > 0, latest.value >= 0 {
+            let name = kind.code == "00060" ? "flow" : kind.displayName.lowercased()
+            let ratio = latest.value / typical
+            if ratio >= 2 {
+                let digits = ratio >= 10 ? 0 : 1
+                return Comparison(amount: "\(ratio.formatted(.number.precision(.fractionLength(0...digits))))\u{00D7}",
+                                  phrase: "the typical \(name)", date: date)
+            }
+            let percent = Int((abs(ratio - 1) * 100).rounded())
+            guard percent >= 5 else { return same }
+            return Comparison(amount: "\(percent)%", phrase: "\(ratio > 1 ? "above" : "below") the typical \(name)", date: date)
+        }
+
+        let difference = latest.value - typical
+        guard kind.format(abs(difference)) != kind.format(0) else { return same }
+        return Comparison(amount: kind.formatWithUnit(abs(difference)), phrase: difference > 0 ? "above typical" : "below typical", date: date)
     }
 
     static func condition(for value: Double, percentiles: DailyPercentiles) -> GageCondition? {

@@ -15,13 +15,12 @@ enum GageCondition: Int, Comparable {
         lhs.rawValue < rhs.rawValue
     }
 
+    /// Green is right where it should be, blue is a little off but fine, and red is extreme in either direction.
     var color: Color {
         switch self {
-        case .muchBelow: .red
-        case .below: .orange
         case .normal: .green
-        case .above: .teal
-        case .muchAbove: .blue
+        case .below, .above: .blue
+        case .muchBelow, .muchAbove: .red
         }
     }
 
@@ -48,37 +47,5 @@ enum GageCondition: Int, Comparable {
 
 enum GageTheme {
     static let horizontalPadding: CGFloat = 20
-    static let mapHeight: CGFloat = 230
     static let staleReadingInterval: TimeInterval = 2 * 60 * 60
-}
-
-struct ConditionDot: View {
-    let color: Color
-
-    var body: some View {
-        Circle()
-            .fill(color)
-            .frame(width: 8, height: 8)
-            .accessibilityHidden(true)
-    }
-}
-
-struct SizedMapContainer<Content: View>: View {
-    @ViewBuilder var content: () -> Content
-
-    @State private var hasSize = false
-
-    var body: some View {
-        Color.clear
-            .overlay {
-                if hasSize {
-                    content()
-                }
-            }
-            .onGeometryChange(for: Bool.self) { proxy in
-                proxy.size.width > 0 && proxy.size.height > 0
-            } action: { newValue in
-                hasSize = newValue
-            }
-    }
 }

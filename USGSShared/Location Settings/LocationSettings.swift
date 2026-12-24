@@ -58,3 +58,24 @@ public struct LocationSettings: Codable, Hashable {
 
 
 
+extension Location {
+    /// Whether the person has changed this gage's name or its widget, and so would lose something by removing it.
+    public var hasCustomSettings: Bool {
+        let defaults = LocationSettings(defaultSettingsFrom: metrics)
+        // Each graphed series has its own random id, so compare only what the person can see.
+        func visible(_ graph: WidgetGraphSettings) -> [WidgetGraphSeries] {
+            graph.series.map { series in
+                var series = series
+                series.id = graph.series[0].id
+                series.showsForecast = series.showsForecast ?? true
+                return series
+            }
+        }
+        return settings.dashboardSettings.titleOverride != nil
+            || settings.dashboardSettings.subtitleOverride != nil
+            || settings.widgetSettings != defaults.widgetSettings
+            || settings.displaySettings != defaults.displaySettings
+            || settings.graphSettings.domainDays != defaults.graphSettings.domainDays
+            || visible(settings.graphSettings) != visible(defaults.graphSettings)
+    }
+}
