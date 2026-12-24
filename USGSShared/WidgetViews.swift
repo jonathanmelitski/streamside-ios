@@ -17,6 +17,8 @@ private struct WidgetSeriesMarks: ChartContent {
             if let metric = data.metrics.first(where: { $0.descriptor == series.usgsGraphedElement }) {
                 let points = metric.points
                 let forecast = data.widgetForecast(for: metric).filter { $0.date <= Date.now.addingTimeInterval(domain) }
+                // Starts at the latest reading so there is never a gap between the two lines.
+                let forecastLine: [MetricPoint] = forecast.isEmpty ? [] : Array(points.suffix(1)) + forecast
                 let values = (points + forecast).map(\.value)
                 let low = values.min() ?? 0
                 let span = (values.max() ?? 0) - low
@@ -28,7 +30,7 @@ private struct WidgetSeriesMarks: ChartContent {
                              series: .value("Metric", metric.descriptor.code))
                         .foregroundStyle(color)
                 }
-                ForEach(forecast) { point in
+                ForEach(forecastLine) { point in
                     LineMark(x: .value("Date", point.date),
                              y: .value("Value", span > 0 ? (point.value - low) / span : 0.5),
                              series: .value("Metric", "\(metric.descriptor.code) forecast"))

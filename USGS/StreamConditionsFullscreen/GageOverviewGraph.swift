@@ -12,8 +12,6 @@ import USGSShared
 struct GageOverviewGraph: View {
     let status: GageStatus
     var options = GraphOptions()
-    /// Pass nil to leave the forecast button out.
-    var forecastToggle: Binding<Bool>? = nil
 
     @State private var selectedDate: Date?
 
@@ -33,13 +31,6 @@ struct GageOverviewGraph: View {
     private var visibleForecast: [MetricPoint] {
         let end = Date.now.addingTimeInterval(Double(options.days) * 24 * 60 * 60)
         return status.forecast.filter { $0.date <= end }
-    }
-
-    /// Joins the forecast to the latest reading, unless the reading is too old for the line to mean anything.
-    private func forecastLine(_ forecast: [MetricPoint]) -> [MetricPoint] {
-        guard let latest = status.latest, let first = forecast.first,
-              first.date.timeIntervalSince(latest.date) < 12 * 60 * 60 else { return forecast }
-        return [latest] + forecast
     }
 
     private func bandPoints(for points: [MetricPoint]) -> [BandPoint] {
@@ -82,6 +73,8 @@ struct GageOverviewGraph: View {
         let points = visiblePoints
         let forecast = visibleForecast
         let allPoints = points + forecast
+        // Starts at the latest reading so there is never a gap between the two lines.
+        let forecastLine: [MetricPoint] = forecast.isEmpty ? [] : Array(points.suffix(1)) + forecast
         let band = bandPoints(for: points) + bandPoints(for: forecast)
         let domain = yDomain(points: allPoints, band: band)
         let selected = selectedPoint(in: allPoints)
@@ -92,7 +85,7 @@ struct GageOverviewGraph: View {
             bandMarks(band)
             fillMarks(points, floor: domain.lowerBound)
             readingMarks(points)
-            forecastMarks(forecastLine(forecast))
+            forecastMarks(forecastLine)
             nowMark(hidden: selected != nil)
             selectionMarks(selected, isForecast: isForecastSelected)
         }
@@ -130,13 +123,6 @@ struct GageOverviewGraph: View {
         .padding(.top, 36)
         .sensoryFeedback(.selection, trigger: selected?.date)
         .accessibilityLabel("\(status.kind.displayName), past \(options.days == 1 ? "day" : "\(options.days) days")\(status.outlook.map { ". \($0.sentence)" } ?? "")")
-        .overlay(alignment: .topTrailing) {
-            // The selection callout uses this space while scrubbing.
-            if let forecastToggle {
-                ForecastToggle(isOn: forecastToggle)
-                    .opacity(selected == nil ? 1 : 0)
-            }
-        }
     }
 
     @ChartContentBuilder
@@ -249,10 +235,8 @@ private struct SelectionCallout: View {
 }
 
 #Preview("Forecast") {
-    @Previewable @State var showsForecast = true
     let location = Location.sampleWithForecast
-    GageOverviewGraph(status: location.status(forCode: "00060", statistics: .sample, includesForecast: showsForecast)!,
-                      forecastToggle: $showsForecast)
+    GageOverviewGraph(status: location.status(forCode: "00060", statistics: .sample)!)
         .padding()
 }
 

@@ -35,15 +35,10 @@ struct Provider: AppIntentTimelineProvider {
     }
     
     func timeline(for configuration: ConfigurationAppIntent, in context: Context) async -> Timeline<SimpleEntry> {
-        await withCheckedContinuation { cont in
-            SharedViewModel.shared.resetState(reloadWidgets: false) {
-                cont.resume()
-            }
+        var fetchedData: Location?
+        if let id = configuration.location?.id {
+            fetchedData = await SharedViewModel.locationForWidget(id: id)
         }
-        
-        let fetchedData = SharedViewModel.shared.currentProfile?.gauges.first(where: { el in
-            configuration.location?.id != nil && el.id == configuration.location!.id
-        })
         
         let currentDate = Date()
         let entry = SimpleEntry(date: currentDate, data: fetchedData)

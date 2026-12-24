@@ -11,7 +11,9 @@ import USGSShared
 struct OverviewBlockView: View {
     let location: Location
     let statistics: DailyStatistics?
-    @Binding var showsForecast: Bool
+    var showsForecast = true
+    
+    @ObservedObject var vm = SharedViewModel.shared
     
     @State private var selectedCode: String?
     
@@ -25,12 +27,15 @@ struct OverviewBlockView: View {
         VStack(alignment: .leading, spacing: 20) {
             if let selected {
                 GageHeroView(status: selected)
-                GageOverviewGraph(status: selected,
-                                  forecastToggle: location.hasForecast(forCode: selected.kind.code) ? $showsForecast : nil)
+                GageOverviewGraph(status: selected)
                     .id(selected.kind.code)
                     .transition(.opacity)
             } else {
-                ContentUnavailableView("No recent readings", systemImage: "water.waves")
+                GageLoadStatus(state: vm.loadStates[location.id]) {
+                    vm.loadGage(location)
+                }
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, minHeight: 240)
             }
             
             if statuses.count > 1 {
@@ -51,16 +56,15 @@ struct OverviewBlockView: View {
 }
 
 #Preview("Forecast") {
-    @Previewable @State var showsForecast = true
     ScrollView {
-        OverviewBlockView(location: .sampleWithForecast, statistics: .sample, showsForecast: $showsForecast)
+        OverviewBlockView(location: .sampleWithForecast, statistics: .sample)
             .padding()
     }
 }
 
 #Preview("No forecast") {
     ScrollView {
-        OverviewBlockView(location: .sampleData, statistics: .sample, showsForecast: .constant(true))
+        OverviewBlockView(location: .sampleData, statistics: .sample)
             .padding()
     }
 }

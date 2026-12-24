@@ -43,9 +43,16 @@ struct LoggedInView: View {
         .onChange(of: vm.selectedTab) {
             self.vm.nav.removeLast(vm.nav.count)
         }
-        .onChange(of: scenePhase) {
-            guard scenePhase == .active else { return }
-            Task { await vm.refreshIfStale() }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else {
+                vm.saveProfile()
+                return
+            }
+            // Keeps gages current for as long as the app is open. Only out-of-date ones are loaded.
+            while !Task.isCancelled {
+                await vm.refreshData()
+                try? await Task.sleep(for: .seconds(60))
+            }
         }
         .onOpenURL { url in
             // Widget handling

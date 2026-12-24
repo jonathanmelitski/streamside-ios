@@ -29,13 +29,20 @@ public class SharedViewModel: ObservableObject {
 
     @Published public var currentProfile: Profile? = nil
 
+    /// Gages being viewed that may not be saved. These always have default settings, since custom ones belong to saved gages.
+    @Published public private(set) var previews: [String: Location] = [:]
+    @Published public private(set) var loadStates: [String: GageLoadState] = [:]
+
+    public enum GageLoadState: Sendable {
+        case loading, failed
+    }
+
     static let data = UserDefaults(suiteName: "group.com.jmelitski.USGS")
     static let isWidget = Bundle.main.bundleIdentifier?.hasSuffix("Widget") ?? false
-    static let foregroundRefreshInterval: TimeInterval = 2 * 60
     var profileUpdater: (any Cancellable)? = nil
     var widgetReloader: (any Cancellable)? = nil
     @MainActor private var refreshTask: Task<Void, Never>?
-    @MainActor private var lastRefresh: Date?
+    @MainActor private var statisticsInFlight: Set<String> = []
 
     init() {
         guard !Self.isWidget else { return }
@@ -43,11 +50,13 @@ public class SharedViewModel: ObservableObject {
         let needsLegacyMigration = Self.data?.data(forKey: Self.profileKey) == nil || Self.data?.bool(forKey: Self.legacyMigrationPendingKey) == true
         self.reloadCachedProfile()
 
-        self.profileUpdater = self.$currentProfile.dropFirst().sink { newProfile in
-            guard let newProfile, let data = try? JSONEncoder().encode(newProfile) else { return }
-            Self.data?.set(data, forKey: Self.profileKey)
-        }
-        // Gages arrive one at a time during a refresh, so wait for a pause before reloading widgets.
+        // Saving encodes every reading, so wait for changes to settle. The app also saves when it leaves the foreground.
+        self.profileUpdater = self.$currentProfile.dropFirst()
+            .debounce(for: .milliseconds(500), scheduler: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.saveProfile()
+            }
+        // The widget reads what the app just loaded instead of loading it again.
         self.widgetReloader = self.$currentProfile.dropFirst()
             .debounce(for: .seconds(1), scheduler: DispatchQueue.main)
             .sink { _ in
@@ -64,6 +73,11 @@ public class SharedViewModel: ObservableObject {
         }
     }
 
+    public func saveProfile() {
+        guard !Self.isWidget, let currentProfile, let data = try? JSONEncoder().encode(currentProfile) else { return }
+        Self.data?.set(data, forKey: Self.profileKey)
+    }
+
     public func reloadCachedProfile() {
         guard let data = Self.data?.data(forKey: Self.profileKey) else {
             self.currentProfile = .empty
@@ -77,17 +91,6 @@ public class SharedViewModel: ObservableObject {
                 Self.data?.set(data, forKey: Self.profileBackupKey)
             }
             self.currentProfile = .empty
-        }
-    }
-
-    public func resetState(reloadWidgets: Bool = true, completion: (() -> ())? = nil) {
-        Task { @MainActor in
-            self.reloadCachedProfile()
-            await self.refreshData()
-            if reloadWidgets {
-                WidgetCenter.shared.reloadTimelines(ofKind: "USGS_Widget")
-            }
-            completion?()
         }
     }
 
@@ -127,112 +130,159 @@ public class SharedViewModel: ObservableObject {
     }
 
     public func addFavoriteLocation(_ location: Location) {
+        guard !(self.currentProfile?.gauges.contains(where: { $0.id == location.id }) ?? false) else { return }
         self.currentProfile?.gauges.append(location)
+        Task { await GageSnapshot(location)?.save(id: location.id) }
     }
 
     public func removeFavoriteLocation(_ id: String) {
         self.currentProfile?.gauges.removeAll(where: { $0.id == id })
+        GageSnapshot.delete(id: id)
     }
 
     public enum Tab {
         case conditions, fish, trips, maps
     }
 
-    /// Refreshes every saved gage. A call made while a refresh is running waits for that one instead of starting another.
-    @MainActor public func refreshData(includesStatistics: Bool = true) async {
+    // MARK: Saved gages
+
+    /// Brings saved gages up to date, first from anything the widget has loaded, then from the network for those still
+    /// out of date. A call made while a refresh is running waits for that one instead of starting another.
+    @MainActor public func refreshData(force: Bool = false) async {
         if let refreshTask {
             await refreshTask.value
             return
         }
         let task = Task { @MainActor in
-            await self.performRefresh(includesStatistics: includesStatistics)
+            await self.performRefresh(force: force)
         }
         refreshTask = task
         await task.value
         refreshTask = nil
-        lastRefresh = .now
     }
 
-    /// Called when the app returns to the foreground. The first refresh happens at launch.
-    @MainActor public func refreshIfStale() async {
-        guard let lastRefresh, Date.now.timeIntervalSince(lastRefresh) > Self.foregroundRefreshInterval else { return }
-        await refreshData(includesStatistics: false)
-    }
+    @MainActor private func performRefresh(force: Bool) async {
+        for gage in self.currentProfile?.gauges ?? [] {
+            if let snapshot = await GageSnapshot.load(id: gage.id, newerThan: gage.fetchedAt) {
+                update(gage.id) { $0.apply(snapshot) }
+            }
+        }
 
-    @MainActor private func performRefresh(includesStatistics: Bool) async {
-        let ids = (self.currentProfile?.gauges ?? []).map(\.id)
-        // Forecasts load alongside the readings and are applied afterwards, so they never hold a reading back.
-        let forecasts = Task { await Self.fetchForecasts(for: ids) }
+        let gages = self.currentProfile?.gauges ?? []
+        for gage in gages {
+            loadStatisticsIfNeeded(for: gage.id)
+        }
 
-        await withTaskGroup(of: Location?.self) { group in
-            for id in ids {
-                group.addTask {
-                    try? await self.fetchLocationData(id, includesStatistics: includesStatistics)
+        let outdated = gages.filter { force || $0.needsRefresh }
+        guard !outdated.isEmpty else { return }
+        let ids = outdated.map(\.id)
+        let known = Dictionary(outdated.map { ($0.id, $0.metrics) }, uniquingKeysWith: { first, _ in first })
+
+        let forecasts = Task { await GageLoader.forecasts(for: ids) }
+        var loaded: Set<String> = []
+        await withTaskGroup(of: [String: [LocationDataMetric]].self) { group in
+            for start in stride(from: 0, to: ids.count, by: GageLoader.batchSize) {
+                let batch = Array(ids[start..<min(start + GageLoader.batchSize, ids.count)])
+                group.addTask { await GageLoader.readings(for: batch, known: known) }
+            }
+            for await readings in group {
+                for (id, metrics) in readings {
+                    update(id) { $0.applyReadings(metrics, fetchedAt: .now) }
+                    loaded.insert(id)
                 }
             }
-            for await case let updated? in group {
-                self.applyReadings(from: updated)
+        }
+        for (id, forecast) in await forecasts.value {
+            update(id) { $0.forecast = forecast }
+        }
+
+        for gage in self.currentProfile?.gauges ?? [] where loaded.contains(gage.id) {
+            await GageSnapshot(gage)?.save(id: gage.id)
+        }
+    }
+
+    // MARK: Single gages
+
+    /// Loads a gage that may not be saved. Its name and place show immediately through `previews`, and the rest is
+    /// filled in as each part arrives.
+    @MainActor public func loadGage(_ location: Location) {
+        let id = location.id
+        guard loadStates[id] != .loading else { return }
+        var preview = self.currentProfile?.gauges.first(where: { $0.id == id }) ?? previews[id] ?? location
+        preview.settings = LocationSettings(defaultSettingsFrom: preview.metrics)
+        previews[id] = preview
+        loadStatisticsIfNeeded(for: id)
+        guard let current = previews[id], current.needsRefresh else { return }
+
+        loadStates[id] = .loading
+        Task { @MainActor in
+            async let forecasts = GageLoader.forecasts(for: [id])
+            let readings = await GageLoader.readings(for: [id], known: [id: current.metrics])
+            if let metrics = readings[id] {
+                update(id) { $0.applyReadings(metrics, fetchedAt: .now) }
+                loadStates[id] = nil
+            } else {
+                loadStates[id] = .failed
+            }
+            if let forecast = await forecasts[id] {
+                update(id) { $0.forecast = forecast }
+            }
+            if let saved = self.currentProfile?.gauges.first(where: { $0.id == id }) {
+                await GageSnapshot(saved)?.save(id: id)
             }
         }
-
-        self.applyForecasts(await forecasts.value)
     }
 
-    @MainActor private func applyReadings(from updated: Location) {
-        guard let index = self.currentProfile?.gauges.firstIndex(where: { $0.id == updated.id }),
-              let current = self.currentProfile?.gauges[index] else { return }
-        var merged = updated
-        merged.settings = current.settings
-        merged.statistics = updated.statistics ?? current.statistics
-        merged.forecast = current.forecast
-        self.currentProfile?.gauges[index] = merged
-    }
-
-    @MainActor private func applyForecasts(_ forecasts: [String: StreamForecast?]) {
-        guard var gauges = self.currentProfile?.gauges else { return }
-        var changed = false
-        for index in gauges.indices {
-            guard let forecast = forecasts[gauges[index].id], gauges[index].forecast != forecast else { continue }
-            gauges[index].forecast = forecast
-            changed = true
-        }
-        if changed {
-            self.currentProfile?.gauges = gauges
-        }
-    }
-
-    /// Gages whose request failed are left out, so their last known forecast is kept.
-    private static func fetchForecasts(for ids: [String]) async -> [String: StreamForecast?] {
-        await withTaskGroup(of: (String, Result<StreamForecast?, any Error>).self) { group in
-            for id in ids {
-                group.addTask {
-                    do {
-                        return (id, .success(try await NetworkManager.shared.getForecast(siteId: id)))
-                    } catch {
-                        return (id, .failure(error))
-                    }
-                }
+    /// Normal ranges come from a slow service but almost never change, so they load once and nothing waits for them.
+    @MainActor public func loadStatisticsIfNeeded(for id: String) {
+        let location = self.currentProfile?.gauges.first(where: { $0.id == id }) ?? previews[id]
+        guard let location, location.statistics == nil, !statisticsInFlight.contains(id) else { return }
+        statisticsInFlight.insert(id)
+        Task { @MainActor in
+            if let statistics = try? await NetworkManager.shared.getDailyStatistics(siteId: id) {
+                update(id) { $0.statistics = statistics }
             }
-            var results: [String: StreamForecast?] = [:]
-            for await (id, result) in group {
-                if case .success(let forecast) = result {
-                    results.updateValue(forecast, forKey: id)
-                }
-            }
-            return results
+            statisticsInFlight.remove(id)
         }
     }
 
-    @discardableResult
-    @MainActor public func fetchLocationData(_ id: String, includesStatistics: Bool = true) async throws -> Location {
-        let wantsStatistics = includesStatistics && !Self.isWidget
-        async let statistics: DailyStatistics? = wantsStatistics ? (try? await NetworkManager.shared.getDailyStatistics(siteId: id)) : nil
+    @MainActor private func update(_ id: String, _ change: (inout Location) -> Void) {
+        if var preview = previews[id] {
+            change(&preview)
+            previews[id] = preview
+        }
+        if let index = self.currentProfile?.gauges.firstIndex(where: { $0.id == id }), var gage = self.currentProfile?.gauges[index] {
+            change(&gage)
+            self.currentProfile?.gauges[index] = gage
+        }
+    }
+
+    // MARK: Widget
+
+    /// The saved gage with the newest data available, loading it only if neither the app nor the widget has recently.
+    public static func locationForWidget(id: String) async -> Location? {
+        guard let data = Self.data?.data(forKey: profileKey),
+              let profile = try? JSONDecoder().decode(Profile.self, from: data),
+              var location = profile.gauges.first(where: { $0.id == id }) else { return nil }
+
+        if let snapshot = await GageSnapshot.load(id: id, newerThan: location.fetchedAt) {
+            location.apply(snapshot)
+        }
+        guard location.needsRefresh else { return location }
+
+        async let forecasts = GageLoader.forecasts(for: [id])
+        guard let metrics = await GageLoader.readings(for: [id], known: [id: location.metrics])[id] else { return location }
+        location.applyReadings(metrics, fetchedAt: .now)
+        if let forecast = await forecasts[id] {
+            location.forecast = forecast
+        }
+        await GageSnapshot(location)?.save(id: id)
+        return location
+    }
+
+    @MainActor func fetchLocationData(_ id: String) async throws -> Location {
         let data = try await NetworkManager.shared.getUSGSData(for: id)
-        let locations = Location.getArray(from: data)
-        guard var location = locations.first(where: { $0.id == id }) else { throw USGSDataError.locationNotFound }
-        if let statistics = await statistics {
-            location.statistics = statistics
-        }
+        guard let location = Location.getArray(from: data).first(where: { $0.id == id }) else { throw USGSDataError.locationNotFound }
         return location
     }
 

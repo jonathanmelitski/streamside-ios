@@ -67,6 +67,7 @@ public struct ForecastOutlook: Hashable, Sendable {
     private let valueText: String
 
     public init?(latest: MetricPoint, forecast: [MetricPoint], kind: MetricKind) {
+        let forecast = forecast.filter { $0.date > .now }
         guard let last = forecast.last,
               let high = forecast.map(\.value).max(),
               let low = forecast.map(\.value).min() else { return nil }
@@ -127,16 +128,22 @@ public struct ForecastOutlook: Hashable, Sendable {
 }
 
 extension Location {
-    /// Forecast points still ahead of both the latest reading and the current time. Empty when there is no forecast.
+    /// Forecast points after the latest reading, so the two always meet. Empty when there is no forecast, when all of it
+    /// has passed, or when the reading is too old for the forecast to continue from it.
     public func upcomingForecast(forCode code: String?, latest: MetricPoint?) -> [MetricPoint] {
-        guard let code, let latest, let points = forecast?.series[code] else { return [] }
-        let start = max(latest.date, .now)
-        return points.filter { $0.date > start }
+        guard let code, let latest, let points = forecast?.series[code],
+              Date.now.timeIntervalSince(latest.date) < 12 * 60 * 60,
+              let last = points.last, last.date > .now else { return [] }
+        return points.filter { $0.date > latest.date }
     }
 
     public func hasForecast(forCode code: String?) -> Bool {
-        guard let metric = metrics.first(where: { $0.descriptor.code == code }), forecast?.series[metric.descriptor.code] != nil else { return false }
+        guard let code, forecast?.series[code] != nil, let metric = metrics.first(where: { $0.descriptor.code == code }) else { return false }
         return !upcomingForecast(forCode: code, latest: metric.latestPoint).isEmpty
+    }
+
+    public var hasForecast: Bool {
+        (forecast?.series.keys.map { $0 } ?? []).contains(where: { hasForecast(forCode: $0) })
     }
 
     /// Sample readings shifted to end now, followed by a made-up forecast, for previews.
@@ -159,6 +166,7 @@ extension Location {
             }
         }
         location.statistics = .sample
+        location.fetchedAt = .now
         location.forecast = StreamForecast(series: series)
         return location
     }

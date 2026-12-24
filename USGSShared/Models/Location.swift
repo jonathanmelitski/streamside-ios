@@ -16,7 +16,7 @@ public struct Location: Codable, Hashable, Equatable, Identifiable, Sendable {
     public let name: String
     public let id: String
     public let location: LocationGeog
-    public let metrics: [LocationDataMetric]
+    public internal(set) var metrics: [LocationDataMetric]
 
     public var siteName: SiteName {
         SiteName(raw: name)
@@ -33,6 +33,8 @@ public struct Location: Codable, Hashable, Equatable, Identifiable, Sendable {
     public var settings: LocationSettings
     public var statistics: DailyStatistics?
     public var forecast: StreamForecast?
+    /// When the readings were last loaded, by either the app or the widget.
+    public var fetchedAt: Date?
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -43,6 +45,7 @@ public struct Location: Codable, Hashable, Equatable, Identifiable, Sendable {
         self.settings = (try container.decodeIfPresent(LocationSettings.self, forKey: .settings)) ?? .init(isEmpty: true)
         self.statistics = try? container.decodeIfPresent(DailyStatistics.self, forKey: .statistics)
         self.forecast = try? container.decodeIfPresent(StreamForecast.self, forKey: .forecast)
+        self.fetchedAt = try? container.decodeIfPresent(Date.self, forKey: .fetchedAt)
     }
 
     public static func getArray(from data: USGSData) -> [Location] {
@@ -85,6 +88,7 @@ public struct Location: Codable, Hashable, Equatable, Identifiable, Sendable {
             self.settings = gauge.settings
             self.statistics = gauge.statistics
             self.forecast = gauge.forecast
+            self.fetchedAt = gauge.fetchedAt
         } else {
             self.settings = LocationSettings(defaultSettingsFrom: metrics)
         }

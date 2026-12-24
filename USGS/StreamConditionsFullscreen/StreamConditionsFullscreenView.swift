@@ -12,8 +12,9 @@ struct StreamConditionsFullscreenView: View {
     let viewContext: ViewContext
 
     @ObservedObject var vm = SharedViewModel.shared
-    @State private var fetchedStatistics: DailyStatistics?
-    @State private var fetchedForecast: StreamForecast?
+
+    /// The gage as it was when removed from My Gages on this page. Keeps its layout on screen until the page closes.
+    @State private var removedGage: Location?
 
     @State private var editingWidget = false
     @State private var renaming = false
@@ -49,8 +50,13 @@ struct StreamConditionsFullscreenView: View {
         if let savedLocation {
             return savedLocation
         }
+        if let removedGage {
+            var current = vm.previews[removedGage.id] ?? removedGage
+            current.settings = removedGage.settings
+            return current
+        }
         if case .search(let location) = viewContext {
-            return location
+            return vm.previews[location.id] ?? location
         }
         return nil
     }
@@ -84,21 +90,14 @@ struct StreamConditionsFullscreenView: View {
 
     var body: some View {
         if let location {
-            content(for: withFetchedForecast(location))
+            content(for: location)
         } else {
             ContentUnavailableView("Gage not found", systemImage: "water.waves")
         }
     }
 
-    private func withFetchedForecast(_ location: Location) -> Location {
-        guard location.forecast == nil, let fetchedForecast else { return location }
-        var result = location
-        result.forecast = fetchedForecast
-        return result
-    }
-
     private func content(for location: Location) -> some View {
-        let statistics = location.statistics ?? fetchedStatistics
+        let statistics = location.statistics
 
         return ScrollViewReader { proxy in
             ScrollView {
@@ -115,7 +114,8 @@ struct StreamConditionsFullscreenView: View {
                                    canEdit: isFavorite,
                                    isEditing: $isEditingLayout,
                                    editItem: { item in
-                                       if item.kind != .overview {
+                                       // The overview's only setting is its forecast.
+                                       if item.kind != .overview || location.hasForecast {
                                            editingItem = item
                                        }
                                    },
@@ -181,21 +181,6 @@ struct StreamConditionsFullscreenView: View {
                     }
                 } else {
                     ToolbarItemGroup(placement: .primaryAction) {
-                        Button {
-                            withAnimation {
-                                if isFavorite {
-                                    vm.removeFavoriteLocation(location.id)
-                                } else {
-                                    var favorite = location
-                                    favorite.statistics = favorite.statistics ?? fetchedStatistics
-                                    vm.addFavoriteLocation(favorite)
-                                }
-                            }
-                        } label: {
-                            Label(isFavorite ? "Remove from My Gages" : "Add to My Gages", systemImage: isFavorite ? "star.fill" : "star")
-                        }
-                        .sensoryFeedback(.success, trigger: isFavorite)
-
                         if isFavorite {
                             Menu {
                                 Button {
@@ -215,19 +200,40 @@ struct StreamConditionsFullscreenView: View {
                                 } label: {
                                     Label("Edit page", systemImage: "square.grid.2x2")
                                 }
+                                Divider()
+                                Button(role: .destructive) {
+                                    withAnimation {
+                                        removedGage = location
+                                        vm.removeFavoriteLocation(location.id)
+                                        vm.loadGage(location)
+                                    }
+                                } label: {
+                                    Label("Remove from My Gages", systemImage: "star.slash")
+                                }
                             } label: {
                                 Label("More", systemImage: "ellipsis")
+                            }
+                        } else {
+                            Button {
+                                withAnimation {
+                                    vm.addFavoriteLocation(location)
+                                }
+                            } label: {
+                                Label("Add to My Gages", systemImage: "star")
                             }
                         }
                     }
                 }
             }
             .navigationBarBackButtonHidden(isEditingLayout)
+            .sensoryFeedback(.success, trigger: isFavorite)
             .sensoryFeedback(trigger: isEditingLayout) { _, editing in
                 editing ? .impact(weight: .medium) : nil
             }
             .onChange(of: isFavorite) {
-                if !isFavorite {
+                if isFavorite {
+                    removedGage = nil
+                } else {
                     isEditingLayout = false
                 }
             }
@@ -277,18 +283,10 @@ struct StreamConditionsFullscreenView: View {
                 RenameGageSheet(location: boundLocation)
             }
             .task(id: location.id) {
-                // Saved gages get their forecast from the regular refresh.
-                guard !isFavorite, location.forecast == nil else { return }
-                fetchedForecast = try? await NetworkManager.shared.getForecast(siteId: location.id)
-                if let fetchedForecast, isFavorite {
-                    boundLocation.wrappedValue?.forecast = fetchedForecast
-                }
-            }
-            .task(id: location.id) {
-                guard location.statistics == nil else { return }
-                fetchedStatistics = try? await NetworkManager.shared.getDailyStatistics(siteId: location.id)
-                if let fetchedStatistics, isFavorite {
-                    boundLocation.wrappedValue?.statistics = fetchedStatistics
+                if isFavorite {
+                    vm.loadStatisticsIfNeeded(for: location.id)
+                } else {
+                    vm.loadGage(location)
                 }
             }
         }
@@ -353,6 +351,7 @@ struct WidgetEditorSheet: View {
 private func seedPreview(favorite: Bool, statistics: DailyStatistics) -> Location {
     var location = Location.sampleData
     location.statistics = statistics
+    location.fetchedAt = .now
     SharedViewModel.shared.currentProfile = favorite ? Profile(gauges: [location], markers: []) : .empty
     return location
 }

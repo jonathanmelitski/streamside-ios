@@ -106,7 +106,7 @@ struct EditBlockSheet: View {
     }
 
     private var hasForecast: Bool {
-        location.hasForecast(forCode: item.metricCode)
+        item.kind == .overview ? location.hasForecast : location.hasForecast(forCode: item.metricCode)
     }
 
     private var statisticChoices: [DashboardValueStatistic] {
@@ -145,7 +145,7 @@ struct EditBlockSheet: View {
                         }
                     }
                 }
-                if hasForecast, item.kind == .graph || item.kind == .reading {
+                if hasForecast, item.kind != .value {
                     Toggle("Forecast", isOn: showsForecast)
                 }
                 if item.kind == .graph {

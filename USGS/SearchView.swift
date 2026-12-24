@@ -14,9 +14,14 @@ struct SearchView: View {
     @EnvironmentObject var vm: SharedViewModel
     @State var locationsToShow: [BasicLocation] = []
     @State var selectedLocation: BasicLocation? = nil
-    @State var selectedLocationData: Location? = nil
     @State var showTextSearchSheet: Bool = false
     @State var mapCameraPosition: MapCameraPosition = .userLocation(fallback: .automatic)
+    
+    private var selectedLocationData: Location? {
+        guard let id = selectedLocation?.id else { return nil }
+        return vm.currentProfile?.gauges.first(where: { $0.id == id }) ?? vm.previews[id]
+    }
+    
     var body: some View {
         ZStack {
             Map(position: $mapCameraPosition, selection: $selectedLocation) {
@@ -47,6 +52,15 @@ struct SearchView: View {
                 if let selectedLocationData {
                     NavigationLink(value: selectedLocationData) {
                         MediumWidgetView(data: selectedLocationData)
+                            .overlay {
+                                if selectedLocationData.metrics.isEmpty {
+                                    GageLoadStatus(state: vm.loadStates[selectedLocationData.id]) {
+                                        vm.loadGage(selectedLocationData)
+                                    }
+                                    .foregroundStyle(.white)
+                                    .tint(.white)
+                                }
+                            }
                             .frame(height: 150)
                             .background {
                                 RoundedRectangle(cornerRadius: 16)
@@ -81,27 +95,13 @@ struct SearchView: View {
                 }
             }
         }
+        .animation(.easeOut(duration: 0.2), value: selectedLocation)
         .onChange(of: selectedLocation) {
             self.showTextSearchSheet = false
-            guard let loc = selectedLocation else {
-                withAnimation(.easeOut(duration: 0.2)) {
-                    selectedLocationData = nil
-                }
-                return
-            }
-            
-            Task {
-                let forecast = Task { try? await NetworkManager.shared.getForecast(siteId: loc.id) }
-                let data = try? await vm.fetchLocationData(loc.id)
-                withAnimation(.easeOut(duration: 0.2)) {
-                    selectedLocationData = data
-                    self.mapCameraPosition = .camera(.init(centerCoordinate: .init(latitude: loc.geo.latitude, longitude: loc.geo.longitude), distance: 10000))
-                }
-                if let forecast = await forecast.value, selectedLocationData?.id == loc.id {
-                    withAnimation {
-                        selectedLocationData?.forecast = forecast
-                    }
-                }
+            guard let loc = selectedLocation else { return }
+            vm.loadGage(Location(loc))
+            withAnimation(.easeOut(duration: 0.2)) {
+                self.mapCameraPosition = .camera(.init(centerCoordinate: .init(latitude: loc.geo.latitude, longitude: loc.geo.longitude), distance: 10000))
             }
             
         }

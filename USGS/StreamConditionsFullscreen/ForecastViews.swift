@@ -17,15 +17,27 @@ struct ForecastOutlookLabel: View {
     }
 }
 
-/// Sits in the top right of a graph, only when that reading has a forecast.
-struct ForecastToggle: View {
-    @Binding var isOn: Bool
+/// Stands in for a gage's readings until there are some.
+struct GageLoadStatus: View {
+    let state: SharedViewModel.GageLoadState?
+    let retry: () -> Void
 
     var body: some View {
-        Toggle("Forecast", systemImage: "chart.line.uptrend.xyaxis", isOn: $isOn)
-            .toggleStyle(.button)
-            .buttonBorderShape(.capsule)
-            .controlSize(.small)
-            .sensoryFeedback(.selection, trigger: isOn)
+        switch state {
+        case .loading:
+            ProgressView()
+                .accessibilityLabel("Loading readings")
+        case .failed:
+            VStack(spacing: 8) {
+                Text("Couldn\u{2019}t load readings")
+                    .font(.subheadline)
+                Button("Try Again", action: retry)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+        case nil:
+            Text("No recent readings")
+                .font(.subheadline)
+        }
     }
 }
