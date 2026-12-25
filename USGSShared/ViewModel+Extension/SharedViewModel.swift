@@ -191,8 +191,8 @@ public class SharedViewModel: ObservableObject {
                 }
             }
         }
-        for (id, forecast) in await forecasts.value {
-            update(id) { $0.forecast = forecast }
+        for (id, result) in await forecasts.value {
+            update(id) { $0.applyForecast(result) }
         }
 
         for gage in self.currentProfile?.gauges ?? [] where loaded.contains(gage.id) {
@@ -230,7 +230,7 @@ public class SharedViewModel: ObservableObject {
                 let statistics = heldStatistics.removeValue(forKey: id)
                 update(id) {
                     $0.applyReadings(metrics, fetchedAt: .now)
-                    if let forecast { $0.forecast = forecast }
+                    if let forecast { $0.applyForecast(forecast) }
                     if let statistics { $0.statistics = statistics }
                 }
                 loadStates[id] = nil
@@ -297,7 +297,7 @@ public class SharedViewModel: ObservableObject {
         guard let metrics = await GageLoader.readings(for: [id], known: [id: location.metrics])[id] else { return location }
         location.applyReadings(metrics, fetchedAt: .now)
         if let forecast = await forecasts[id] {
-            location.forecast = forecast
+            location.applyForecast(forecast)
         }
         await GageSnapshot(location)?.save(id: id)
         return location

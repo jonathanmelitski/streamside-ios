@@ -4,11 +4,14 @@
 //
 
 import Foundation
+import os
 
 /// Loads readings from the USGS Water Data API, falling back to the much slower legacy service if that fails.
 enum GageLoader {
     /// Gages per request. Batching keeps the request count low, since USGS limits requests per hour.
     static let batchSize = 3
+
+    private static let log = Logger(subsystem: "com.jmelitski.USGS", category: "forecast")
 
     /// Metrics keyed by site. A site that has reported nothing in the past week is present with an empty array.
     /// Sites that couldn't be loaded are left out.
@@ -175,25 +178,47 @@ enum GageLoader {
 
     // MARK: Forecasts
 
-    /// Sites whose request failed are left out, so their last known forecast can be kept.
-    static func forecasts(for sites: [String]) async -> [String: StreamForecast?] {
-        await withTaskGroup(of: (String, Result<StreamForecast?, any Error>).self) { group in
+    static func forecasts(for sites: [String]) async -> [String: ForecastResult] {
+        await withTaskGroup(of: (String, ForecastResult).self) { group in
             for site in sites {
                 group.addTask {
-                    do {
-                        return (site, .success(try await NetworkManager.shared.getForecast(siteId: site)))
-                    } catch {
-                        return (site, .failure(error))
-                    }
+                    let result = await forecast(for: site)
+                    return (site, result)
                 }
             }
-            var results: [String: StreamForecast?] = [:]
+            var results: [String: ForecastResult] = [:]
             for await (site, result) in group {
-                if case .success(let forecast) = result {
-                    results.updateValue(forecast, forKey: site)
-                }
+                results[site] = result
             }
             return results
+        }
+    }
+
+    private static func forecast(for site: String) async -> ForecastResult {
+        do {
+            guard let forecast = try await NetworkManager.shared.getForecast(siteId: site) else { return .noneIssued }
+            return .issued(forecast)
+        } catch {
+            log.error("\(site, privacy: .public) failed: \(String(reflecting: error), privacy: .public)")
+            return .failed
+        }
+    }
+}
+
+/// How a forecast request ended. Kept as three plain cases: an optional forecast inside a `Result` was lost in Release builds.
+enum ForecastResult: Sendable {
+    case issued(StreamForecast)
+    case noneIssued
+    case failed
+}
+
+extension Location {
+    /// A failed request leaves the last known forecast in place.
+    mutating func applyForecast(_ result: ForecastResult) {
+        switch result {
+        case .issued(let new): forecast = new
+        case .noneIssued: forecast = nil
+        case .failed: break
         }
     }
 }
