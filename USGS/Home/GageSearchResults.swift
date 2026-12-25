@@ -119,7 +119,7 @@ struct GageSearchResults: View {
 
                 Button("Cancel") {
                     isFocused = false
-                    router.close()
+                    router.closeSearch()
                 }
             }
             .padding(.horizontal, GageTheme.horizontalPadding)

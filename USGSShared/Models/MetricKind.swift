@@ -83,7 +83,8 @@ public struct MetricKind: Sendable {
         let decoded = decodeEntities(descriptor.name ?? "")
         let parts = decoded.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
         let name = parts.first.flatMap { $0.isEmpty ? nil : $0 } ?? "Reading \(descriptor.code)"
-        let unit = parts.count > 1 ? parts.last! : ""
+        // USGS writes "None" for metrics without a unit.
+        let unit = parts.count > 1 && parts.last != "None" ? parts.last! : ""
 
         return MetricKind(code: descriptor.code,
                           displayName: name,
@@ -141,6 +142,32 @@ public struct MetricKind: Sendable {
                        trendThresholds: .absolute(steady: 0.05, fast: 0.3)),
             MetricKind(code: "00095", displayName: "Specific conductance", shortLabel: "Cond.", unit: "µS/cm",
                        fractionDigits: 0, symbol: "bolt", heroPriority: 10),
+            MetricKind(code: "63160", displayName: "Water level", shortLabel: "Level", unit: "ft",
+                       fractionDigits: 2, symbol: "ruler", heroPriority: 11,
+                       trendThresholds: .absolute(steady: 0.02, fast: 0.25)),
+            MetricKind(code: "62615", displayName: "Lake elevation", shortLabel: "Elevation", unit: "ft",
+                       fractionDigits: 2, symbol: "mountain.2", heroPriority: 12,
+                       trendThresholds: .absolute(steady: 0.02, fast: 0.25)),
+            MetricKind(code: "00062", displayName: "Reservoir elevation", shortLabel: "Elevation", unit: "ft",
+                       fractionDigits: 2, symbol: "mountain.2", heroPriority: 13,
+                       trendThresholds: .absolute(steady: 0.02, fast: 0.25)),
+            MetricKind(code: "99409", displayName: "Suspended sediment", shortLabel: "Sediment", unit: "mg/L",
+                       fractionDigits: 0, symbol: "aqi.medium", heroPriority: 14),
+            MetricKind(code: "80154", displayName: "Suspended sediment", shortLabel: "Sediment", unit: "mg/L",
+                       fractionDigits: 0, symbol: "aqi.medium", heroPriority: 15),
+            MetricKind(code: "80297", displayName: "Sediment load", shortLabel: "Sed. load", unit: "tons/day",
+                       fractionDigits: 0, symbol: "aqi.medium", heroPriority: 16),
+            MetricKind(code: "80155", displayName: "Sediment load", shortLabel: "Sed. load", unit: "tons/day",
+                       fractionDigits: 0, symbol: "aqi.medium", heroPriority: 17),
+            MetricKind(code: "72464", displayName: "Light attenuation", shortLabel: "Light", unit: "",
+                       fractionDigits: 2, symbol: "sun.max", heroPriority: 18),
+            MetricKind(code: "00301", displayName: "Oxygen saturation", shortLabel: "DO sat.", unit: "%", unitAttached: true,
+                       fractionDigits: 0, symbol: "bubbles.and.sparkles", heroPriority: 19),
+            MetricKind(code: "99133", displayName: "Nitrate and nitrite", shortLabel: "Nitrate", unit: "mg/L",
+                       fractionDigits: 2, symbol: "leaf", heroPriority: 20),
+            MetricKind(code: "00021", displayName: "Air temperature", shortLabel: "Air", unit: "°F", unitAttached: true,
+                       fractionDigits: 1, symbol: "thermometer.sun", heroPriority: 21, wording: .temperature,
+                       trendThresholds: .absolute(steady: 1.0, fast: 5.0)),
         ]
         return Dictionary(uniqueKeysWithValues: kinds.map { ($0.code, $0) })
     }()

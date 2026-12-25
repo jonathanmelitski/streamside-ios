@@ -68,92 +68,119 @@ struct RootView: View {
     }
 }
 
-/// Everything the sheet can show. Pages stay in place under whatever opens over them, so closing one returns to the same
-/// scroll position.
+/// My Gages and search, and the sheet that slides over them with whatever they open. Pages stay in place under whatever covers
+/// them, so closing one returns to the same scroll position.
 struct SheetContent: View {
     let isPanel: Bool
+
+    @Environment(AppRouter.self) private var router
+
+    var body: some View {
+        @Bindable var router = router
+
+        home
+            .sheet(isPresented: Binding(get: { router.isDetailOpen && !isPanel }, set: { if !$0 { router.closeDetail() } })) {
+                DetailPages()
+                    .modalsOverSheet(isOnTop: router.isDetailOpen)
+                    .sheetOverMap(stop: $router.detailSheet)
+                    .environment(router)
+            }
+            .overlay {
+                // A sheet would cover the middle of a wide screen, so there it slides over the panel instead.
+                if isPanel, router.isDetailOpen {
+                    DetailPages()
+                        .background(Color(uiColor: .systemBackground))
+                        .transition(.move(edge: .bottom))
+                }
+            }
+            .animation(.smooth(duration: 0.35), value: router.isDetailOpen)
+            // In the panel, details are part of the same view, so it can always present.
+            .modalsOverSheet(isOnTop: isPanel || !router.isDetailOpen)
+    }
+
+    private var home: some View {
+        ZStack(alignment: .top) {
+            HomeSheet()
+                .shown(router.route == .home)
+            if router.route == .search {
+                GageSearchResults()
+                    .transition(.opacity)
+            }
+        }
+        .sheetPage { router.raise() }
+    }
+}
+
+/// What's open in the sheet over the main one.
+private struct DetailPages: View {
+    @Environment(AppRouter.self) private var router
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            ForEach(router.details, id: \.self) { detail in
+                page(for: detail)
+                    .shown(detail == router.details.last)
+                    .transition(.opacity)
+            }
+        }
+        .sheetPage { router.raiseDetail() }
+    }
+
+    @ViewBuilder
+    private func page(for detail: Detail) -> some View {
+        switch detail {
+        case .gage(let id): GageSheet(id: id)
+        case .parking(let spot): ParkingSheet(spot: spot)
+        }
+    }
+}
+
+private extension View {
+    func modalsOverSheet(isOnTop: Bool) -> some View {
+        modifier(ModalsOverSheet(isOnTop: isOnTop))
+    }
+}
+
+/// Everything that opens over a sheet: reports, editors and questions. A sheet can't present while another one covers it, so
+/// both have this and only the one on top uses it.
+private struct ModalsOverSheet: ViewModifier {
+    let isOnTop: Bool
 
     @ObservedObject private var vm = SharedViewModel.shared
     @Environment(AppRouter.self) private var router
     @Namespace private var reports
 
-    var body: some View {
-        @Bindable var router = router
-
-        ZStack(alignment: .top) {
-            HomeSheet()
-                .shown(router.route == .home)
-
-            if let id = router.route.gageID {
-                GageSheet(id: id)
-                    .id(id)
-                    .shown(router.route == .gage(id))
-                    .transition(.opacity)
+    func body(content: Content) -> some View {
+        content
+            .environment(\.reportNamespace, reports)
+            .fullScreenCover(item: whileOnTop(\.report)) { report in
+                // Grows out of its card. Dragging down shrinks it back in.
+                page(for: report)
+                    .navigationTransition(.zoom(sourceID: report, in: reports))
+                    .environment(router)
             }
-
-            openPage
-        }
-        .sheetPage { router.raise() }
-        .environment(\.reportNamespace, reports)
-        .fullScreenCover(item: $router.report) { report in
-            // Grows out of its card. Dragging down shrinks it back in.
-            page(for: report)
-                .navigationTransition(.zoom(sourceID: report, in: reports))
-        }
-        .sheet(isPresented: Binding(get: { router.isParkingOpen && !isPanel }, set: { if !$0 { router.closeParking() } })) {
-            parkingPage
-                .sheetOverMap(stop: $router.parkingSheet)
-                .environment(router)
-        }
-        .overlay {
-            // A sheet would cover the middle of a wide screen, so there it slides over the panel instead.
-            if isPanel, router.isParkingOpen {
-                parkingPage
-                    .background(Color(uiColor: .systemBackground))
-                    .transition(.move(edge: .bottom))
+            .alert("Remove \(router.removing.flatMap { vm.savedGage($0)?.displayTitle } ?? "this gage")?",
+                   isPresented: Binding(get: { isOnTop && router.removing != nil }, set: { if !$0, isOnTop { router.removing = nil } }),
+                   presenting: router.removing) { id in
+                Button("Remove", role: .destructive) {
+                    router.confirmRemoval(of: id)
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("The changes you made to its name and widget will be deleted too.")
             }
-        }
-        .animation(.smooth(duration: 0.35), value: router.isParkingOpen)
-        .alert("Remove \(router.removing.flatMap { vm.savedGage($0)?.displayTitle } ?? "this gage")?",
-               isPresented: Binding(get: { router.removing != nil }, set: { if !$0 { router.removing = nil } }),
-               presenting: router.removing) { id in
-            Button("Remove", role: .destructive) {
-                router.confirmRemoval(of: id)
+            .sheet(item: whileOnTop(\.modal)) { modal in
+                switch modal {
+                case .widgetEditor(let id):
+                    WidgetEditor(location: vm.binding(forGage: id))
+                case .rename(let id):
+                    RenameGageSheet(location: vm.binding(forGage: id))
+                }
             }
-            Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text("The changes you made to its name and widget will be deleted too.")
-        }
-        .sheet(item: $router.modal) { modal in
-            switch modal {
-            case .widgetEditor(let id):
-                WidgetEditor(location: vm.binding(forGage: id))
-            case .rename(let id):
-                RenameGageSheet(location: vm.binding(forGage: id))
-            }
-        }
     }
 
-    private var parkingPage: some View {
-        ZStack(alignment: .top) {
-            if let spot = router.parking {
-                ParkingSheet(spot: spot)
-                    .id(spot.id)
-                    .transition(.opacity)
-            }
-        }
-        .sheetPage { router.raiseParking() }
-    }
-
-    @ViewBuilder
-    private var openPage: some View {
-        switch router.route {
-        case .home, .gage:
-            EmptyView()
-        case .search:
-            GageSearchResults()
-                .transition(.opacity)
-        }
+    private func whileOnTop<Item>(_ item: ReferenceWritableKeyPath<AppRouter, Item?>) -> Binding<Item?> {
+        Binding(get: { isOnTop ? router[keyPath: item] : nil }, set: { if isOnTop { router[keyPath: item] = $0 } })
     }
 
     @ViewBuilder

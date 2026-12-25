@@ -57,7 +57,7 @@ struct MapPoint: Codable, Hashable {
     }
 }
 
-struct ParkingSpot: Codable, Identifiable {
+struct ParkingSpot: Codable, Hashable, Identifiable {
     let id: String
     let water: String?
     let agency: String?

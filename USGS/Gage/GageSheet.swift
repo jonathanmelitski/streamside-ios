@@ -46,7 +46,7 @@ struct GageSheet: View {
             }
         } else {
             VStack(alignment: .trailing) {
-                CloseButton { router.close() }
+                CloseButton { router.closeDetail() }
                 ContentUnavailableView("Gage not found", systemImage: "water.waves")
             }
             .padding(GageTheme.horizontalPadding)
@@ -101,7 +101,7 @@ struct GageSheet: View {
                     }
                 }
 
-                CloseButton { router.close() }
+                CloseButton { router.closeDetail() }
             }
             .labelStyle(.iconOnly)
             .font(.title3)

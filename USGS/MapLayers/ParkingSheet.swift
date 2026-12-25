@@ -80,7 +80,7 @@ struct ParkingSheet: View {
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
-            CloseButton { router.closeParking() }
+            CloseButton { router.closeDetail() }
         }
         .padding(.horizontal, GageTheme.horizontalPadding)
         .padding(.top, 20)

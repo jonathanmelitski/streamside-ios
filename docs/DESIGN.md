@@ -30,9 +30,11 @@ Check new UI against this list before writing it, and again after. When a decisi
 
 ### A sheet over the sheet
 
-- **Something tapped on a map layer opens "its own sheet over top of the my gages" with "all the details".** [U]
+- **Gages and waypoints open in one detail sheet that slides over the main one,** with the Directions toolbar. Fading a gage into the main sheet was tried and liked less, and so was sliding it up inside one sheet. [U]
+- **There's never a third sheet.** A waypoint opened from a gage takes its place in the same sheet, and ✕ leads back to the gage. [U]
 - **The sheet underneath comes back as it was:** page, scroll position and height. [U]
-- **The lower sheet stays in place while covered,** ready for when the top one slides away. It lowers only when the top one does, so it never sticks up behind. [I]
+- **The lower sheet stays at half height while covered,** with its list in place, even when the top one goes to full height. Don't shrink it or make it invisible to hide it. It goes to the lowest stop only when the top one is left there, so it doesn't cover the map. [U]
+- **Only the sheet on top presents reports, editors and questions** (`ModalsOverSheet`). iOS can't present from a covered one. [I]
 
 ## 3. Map movement
 
@@ -50,13 +52,16 @@ Check new UI against this list before writing it, and again after. When a decisi
 
 | Action | Sheet | Map |
 |---|---|---|
-| Tap a pin | Its page opens | Flies there |
+| Tap a pin or a gage | The detail sheet slides over the main one | Flies there |
 | Tap another of the same kind | Stays at the height they left it; contents cross-fade | Glides there |
-| Tap a different kind | One closes as the other opens, as one movement | Flies there once, never back first |
-| Tap empty map, nothing underneath | Closes | Holds still |
-| Tap empty map, a gage underneath | Top sheet closes, showing that page | Returns to that page's view, unless they've moved the map |
-| Tap ✕ on a gage | Closes | Frames all gages, or their own view if they had set one up |
-| Tap ✕ on a sheet over the sheet | Closes | Returns to the earlier view, unless they've moved the map |
+| Tap a waypoint while a gage is open | Same sheet, middle stop; contents cross-fade | Flies there |
+| Tap a gage while a waypoint is open | Same sheet, middle stop; contents cross-fade | Flies there once, never back first |
+| Tap empty map, My Gages or search underneath | Slides away | Holds still |
+| Tap empty map, a gage underneath | Shows the gage again, at its earlier height | Returns to the gage's view, unless they've moved the map |
+| Tap ✕ on a gage | Slides away | Frames all gages, or their own view if they had set one up |
+| Tap ✕ on a gage opened from search | Slides away, showing the results again | Returns to the earlier view |
+| Tap ✕ on a waypoint | Slides away, or shows the gage underneath | Returns to the earlier view, unless they've moved the map |
+| Open a gage from a widget | The detail sheet slides over My Gages | Flies there |
 | Several quick taps | Only the last counts | No queued flights |
 
 - **When a page comes back into view, so does its place on the map.** The sheet and map are never about different places, unless they moved the map themselves. [U]
@@ -154,6 +159,8 @@ Check new UI against this list before writing it, and again after. When a decisi
 | Moving Apple's map logo and legal link to follow the sheet | "I actually hate that" |
 | Translucent sheet | Always the primary color |
 | Customizable page layout | Replaced with one fixed page |
+| My Fish: identifying fish in photos on the device | "the whole idea is fucked" |
+| Tab bar in the main sheet | "get rid of the tab view for now", with only one tab to show |
 | Separate screen for map layers | A layer belongs on the map; only tapping a spot opens a sheet |
 
 ## Still open

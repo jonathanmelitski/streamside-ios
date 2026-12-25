@@ -7,14 +7,22 @@ import SwiftUI
 import MapKit
 import USGSShared
 
-/// What the sheet is showing.
+/// What the main sheet is showing.
 enum Route: Hashable {
     case home
     case search
-    case gage(String)
+}
 
-    var gageID: String? {
-        if case .gage(let id) = self { id } else { nil }
+/// Something with its own page, in the sheet over the main one.
+enum Detail: Hashable {
+    case gage(String)
+    case parking(ParkingSpot)
+
+    var item: MapItem {
+        switch self {
+        case .gage(let id): .gage(id)
+        case .parking(let spot): .parking(spot.id)
+        }
     }
 }
 
@@ -71,10 +79,11 @@ final class AppRouter {
     /// Covers the whole screen, so the map and sheet are left exactly as they were.
     var report: Report?
 
-    /// The parking spot in the sheet over the main one. Kept after that closes, so it isn't empty as it slides away.
-    private(set) var parking: ParkingSpot?
-    private(set) var isParkingOpen = false
-    var parkingSheet: SheetStop = .middle {
+    /// The pages in the sheet over the main one, with the one that's showing last. Only a waypoint opened from a gage has
+    /// another page under it. Kept after the sheet closes, so it isn't empty as it slides away.
+    private(set) var details: [Detail] = []
+    private(set) var isDetailOpen = false
+    var detailSheet: SheetStop = .middle {
         didSet { matchCoveredSheet() }
     }
 
@@ -89,12 +98,11 @@ final class AppRouter {
     private static let parkingDistance: CLLocationDistance = 2_000
     private static let layerDistance: CLLocationDistance = 12_000
 
-    /// What to go back to when the current route closes.
+    /// What to go back to when a page closes.
     private struct Stop {
-        let route: Route
-        let sheet: SheetStop
-        let camera: MapCamera?
-        let hasPanned: Bool
+        var sheet: SheetStop
+        var camera: MapCamera?
+        var hasPanned: Bool
         /// They had set up their own view of the map and picked something from it, so that's where closing leads.
         var returnsToView = false
     }
@@ -109,14 +117,16 @@ final class AppRouter {
         case fly(CLLocationCoordinate2D, distance: CLLocationDistance)
     }
 
-    @ObservationIgnored private var history: [Stop] = []
     @ObservationIgnored private var camera: MapCamera?
     @ObservationIgnored private weak var map: MapMoving?
     @ObservationIgnored private var hasLaunched = false
     @ObservationIgnored private var hasFramedLaunch = false
     @ObservationIgnored private var hasMadeRoom = false
-    /// How things were before the parking sheet opened.
-    @ObservationIgnored private var beforeParking: Stop?
+    /// How things were before the detail sheet opened.
+    @ObservationIgnored private var beforeDetail: Stop?
+    /// How the gage's page was before a waypoint opened on top of it.
+    @ObservationIgnored private var beforeWaypoint: Stop?
+    @ObservationIgnored private var beforeSearch: SheetStop?
     /// Whether the map should go to the layer once it's downloaded. Not if they've moved on to something else by then.
     @ObservationIgnored private var revealsDownload = false
     @ObservationIgnored private var download: Task<Void, Never>?
@@ -124,27 +134,36 @@ final class AppRouter {
     private let vm = SharedViewModel.shared
     private let layers = MapLayerStore.shared
 
-    /// What the pages on screen are about, which is the pin the map shows as open.
+    private var detail: Detail? {
+        isDetailOpen ? details.last : nil
+    }
+
+    /// What the page on screen is about, which is the pin the map shows as open.
     var openItem: MapItem? {
-        if isParkingOpen, let parking {
-            return .parking(parking.id)
+        detail?.item
+    }
+
+    /// The open gage, even while a waypoint covers its page.
+    var openGageID: String? {
+        guard isDetailOpen else { return nil }
+        for case .gage(let id) in details {
+            return id
         }
-        return switch route {
-        case .gage(let id): .gage(id)
-        case .home, .search: nil
-        }
+        return nil
+    }
+
+    var openParking: ParkingSpot? {
+        if case .parking(let spot) = detail { spot } else { nil }
     }
 
     // MARK: Choreography
 
-    private func choreography(for route: Route) -> (sheet: SheetStop, camera: CameraMove) {
-        switch route {
-        case .home:
-            return (.middle, .hold)
-        case .search:
-            return (.large, .hold)
+    private func flight(to detail: Detail) -> CameraMove {
+        switch detail {
         case .gage(let id):
-            return (.middle, coordinate(ofGage: id).map { .fly($0, distance: Self.gageDistance) } ?? .hold)
+            coordinate(ofGage: id).map { .fly($0, distance: Self.gageDistance) } ?? .hold
+        case .parking(let spot):
+            .fly(spot.point.coordinate, distance: Self.parkingDistance)
         }
     }
 
@@ -166,8 +185,8 @@ final class AppRouter {
         guard hasLaunched, !hasFramedLaunch, let map else { return }
         hasFramedLaunch = true
         // A widget may have opened a gage before there was a map to show it on.
-        guard route == .home else {
-            perform(choreography(for: route).camera)
+        if let detail {
+            perform(flight(to: detail))
             return
         }
         if let allGages {
@@ -190,17 +209,29 @@ final class AppRouter {
         } else {
             vm.loadStatisticsIfNeeded(for: location.id)
         }
-        openFromHome(.gage(location.id), fromMap: fromMap)
+        showGage(location.id, fromMap: fromMap)
     }
 
     /// Opens a saved gage from a widget, from wherever the app was left.
     func openLink(toGage id: String) {
         guard let location = vm.savedGage(id) else { return }
         hasLaunched = true
+        // The detail sheet can't slide in until whatever covers the main one is gone.
+        let isCovered = !isDetailOpen && (modal != nil || removing != nil)
         modal = nil
         removing = nil
         report = nil
-        openGage(location)
+        if route == .search {
+            closeSearch()
+        }
+        guard isCovered else {
+            openGage(location)
+            return
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(0.6))
+            openGage(location)
+        }
     }
 
     func openFromMap(_ item: MapItem) {
@@ -216,44 +247,61 @@ final class AppRouter {
 
     /// Tapping the pin of what's already open brings them back to it: its page if that's lowered, and its place on the map.
     func returnToOpenItem() {
-        if isParkingOpen {
-            raiseParking()
-        } else {
-            raise()
-        }
+        raiseDetail()
         if hasPanned {
             recenter()
         }
     }
 
-    /// Slides a second sheet over the main one, which waits underneath exactly as it was.
+    /// Over a gage, the waypoint takes its place in the same sheet, and closing it leads back to the gage.
     func openParking(_ id: String) {
         guard openItem != .parking(id), let spot = layers.parkingSpot(id) else { return }
-        revealsDownload = false
-        if !isParkingOpen {
-            beforeParking = Stop(route: route, sheet: sheet, camera: camera, hasPanned: hasPanned)
-            parkingSheet = .middle
+        let new = Detail.parking(spot)
+        switch detail {
+        case .gage(let gage):
+            beforeWaypoint = Stop(sheet: detailSheet, camera: camera, hasPanned: hasPanned)
+            show([.gage(gage), new], at: .middle)
+        case .parking:
+            show(Array(details.dropLast()) + [new])
+        case nil:
+            beforeDetail = Stop(sheet: sheet, camera: camera, hasPanned: hasPanned)
+            show([new], at: .middle)
         }
-        withAnimation(Self.contentAnimation) {
-            parking = spot
-            isParkingOpen = true
-        }
-        hasPanned = false
-        selections += 1
-        perform(.fly(spot.point.coordinate, distance: Self.parkingDistance))
     }
 
-    func closeParking() {
-        leaveParking(holdsOverHome: false)
+    /// The ✕ on what's open.
+    func closeDetail() {
+        switch detail {
+        case .gage:
+            closeGage()
+        case .parking:
+            closeParking(holdsOverHome: false)
+        case nil:
+            break
+        }
+    }
+
+    /// Done with this river, so back to all of them, even if they looked around while it was open.
+    private func closeGage() {
+        guard let earlier = endDetail() else { return }
+        hasPanned = earlier.returnsToView
+        // Search didn't move the map, so going back to it returns to what they were looking at.
+        let keepsView = earlier.returnsToView || route == .search
+        let view = earlier.camera.map { Destination.camera($0) }
+        if let destination = keepsView ? view ?? allGages : allGages ?? view {
+            move(to: destination, duration: 1.1)
+        }
     }
 
     /// What the map does depends on what's underneath:
-    /// - If they moved the map while parking was open, it's theirs, and it stays.
+    /// - If they moved the map while the waypoint was open, it's theirs, and it stays.
     /// - Over a gage, it goes back to how it was, so the map matches the page that's showing again.
-    /// - Over My Gages, no one place is showing. ✕ undoes opening it, while tapping empty map means they like it where it is.
-    private func leaveParking(holdsOverHome: Bool) {
-        guard let earlier = endParking(), !hasPanned else { return }
-        if holdsOverHome, openItem == nil {
+    /// - Over My Gages or search, no one place is showing. ✕ undoes opening it, while tapping empty map means they like it where it is.
+    private func closeParking(holdsOverHome: Bool) {
+        guard case .parking = detail else { return }
+        let isOverGage = details.count > 1
+        guard let earlier = isOverGage ? returnToGage() : endDetail(), !hasPanned else { return }
+        if holdsOverHome, !isOverGage {
             hasPanned = true
             map?.stop()
             return
@@ -267,34 +315,56 @@ final class AppRouter {
     /// Tapping empty map closes what's on top. With nothing left open, the map holds still, since they're already looking where
     /// they want to be.
     func letGo() {
-        if isParkingOpen {
-            leaveParking(holdsOverHome: true)
-            return
-        }
-        switch route {
+        switch detail {
         case .gage:
-            guard let stop = history.popLast() else { return }
+            guard endDetail() != nil else { return }
             // It may still be on its way there.
             map?.stop()
-            withAnimation(Self.contentAnimation) {
-                route = stop.route
-            }
-            sheet = stop.sheet
-            hasMadeRoom = false
             hasPanned = true
-        case .home, .search:
+            // Search was as tall as it goes, which would cover the map they just chose.
+            if sheet == .large {
+                sheet = .middle
+            }
+        case .parking:
+            closeParking(holdsOverHome: true)
+        case nil:
             break
         }
     }
 
-    func raiseParking() {
-        if parkingSheet == .peek {
-            parkingSheet = .middle
+    /// Tapping the lowered detail sheet means they want to read it.
+    func raiseDetail() {
+        if detailSheet == .peek {
+            detailSheet = .middle
         }
     }
 
     func startSearch() {
-        openFromHome(.search)
+        guard route != .search else { return }
+        revealsDownload = false
+        beforeSearch = sheet
+        withAnimation(Self.contentAnimation) {
+            route = .search
+        }
+        sheet = .large
+        map?.stop()
+    }
+
+    /// Opening search didn't move the map, so closing it doesn't either.
+    func closeSearch() {
+        guard route == .search else { return }
+        withAnimation(Self.contentAnimation) {
+            route = .home
+        }
+        let stop = beforeSearch ?? .middle
+        beforeSearch = nil
+        if isDetailOpen {
+            beforeDetail?.sheet = stop
+            matchCoveredSheet()
+        } else {
+            sheet = stop
+        }
+        hasMadeRoom = false
     }
 
     func saveGage(_ location: Location) {
@@ -307,7 +377,7 @@ final class AppRouter {
     func setLayer(_ layer: MapLayer, isOn: Bool) {
         guard isOn else {
             if layer == .parking {
-                leaveParking(holdsOverHome: true)
+                closeParking(holdsOverHome: true)
             }
             layers.setShown(false, layer)
             return
@@ -321,7 +391,7 @@ final class AppRouter {
     }
 
     func deleteLayers() {
-        leaveParking(holdsOverHome: true)
+        closeParking(holdsOverHome: true)
         layers.delete()
     }
 
@@ -386,40 +456,16 @@ final class AppRouter {
         withAnimation {
             vm.removeFavoriteLocation(id)
             // Its page stays open, as a gage that isn't saved.
-            if route == .gage(id) {
+            if openGageID == id {
                 vm.loadGage(location)
             }
         }
     }
 
-    func close() {
-        guard let stop = history.popLast() else { return }
-        let closed = route
-        withAnimation(Self.contentAnimation) {
-            route = stop.route
-        }
-        sheet = stop.sheet
-        hasMadeRoom = false
-        switch closed {
-        case .gage:
-            // Done with this river, so back to all of them, even if they looked around while it was open.
-            hasPanned = stop.returnsToView
-            let earlier = stop.camera.map { Destination.camera($0) }
-            if let destination = stop.returnsToView ? earlier ?? allGages : allGages ?? earlier {
-                move(to: destination, duration: 1.1)
-            }
-        case .home, .search:
-            // Opening these didn't move the map, so closing them doesn't either.
-            hasPanned = hasPanned || stop.hasPanned
-        }
-    }
-
     func recenter() {
         hasPanned = false
-        if isParkingOpen, let parking {
-            perform(.fly(parking.point.coordinate, distance: Self.parkingDistance))
-        } else {
-            perform(choreography(for: route).camera)
+        if let detail {
+            perform(flight(to: detail))
         }
     }
 
@@ -436,7 +482,7 @@ final class AppRouter {
         }
         revealsDownload = false
         // Make room to explore, but only once: if they raise the sheet again, they want it there.
-        if route == .home, !isParkingOpen, sheet == .middle, !hasMadeRoom {
+        if route == .home, !isDetailOpen, sheet == .middle, !hasMadeRoom {
             hasMadeRoom = true
             sheet = .peek
         }
@@ -450,63 +496,89 @@ final class AppRouter {
 
     private static let contentAnimation: Animation = .smooth(duration: 0.35)
 
-    /// Opening something new replaces whatever was open, so closing it always leads back to the home sheet.
-    private func openFromHome(_ new: Route, fromMap: Bool = false) {
-        revealsDownload = false
-        let beforeParking = endParking()
-        guard new != route else {
-            // It was waiting under the parking sheet.
-            if beforeParking != nil {
-                hasPanned = false
-                selections += 1
-                raise()
-                perform(choreography(for: new).camera)
+    private func showGage(_ id: String, fromMap: Bool) {
+        let new = Detail.gage(id)
+        guard detail != new else { return }
+        switch detail {
+        case .gage:
+            show([new])
+        case .parking where details.first == new:
+            // It was waiting under the waypoint.
+            _ = returnToGage()
+            raiseDetail()
+            arrive(at: new)
+        case .parking:
+            // Flying to a waypoint wasn't their own look around, so what counts is the view from before that.
+            if details.count == 1 {
+                if hasPanned {
+                    beforeDetail?.camera = camera
+                    beforeDetail?.hasPanned = true
+                }
+                beforeDetail?.returnsToView = fromMap && beforeDetail?.hasPanned == true
             }
-            return
-        }
-        if route == .home {
-            // Flying to a parking spot wasn't their own look around, so what counts is the view from before that.
-            let view = hasPanned ? nil : beforeParking
-            let hadPanned = view?.hasPanned ?? hasPanned
-            history.append(Stop(route: route, sheet: sheet, camera: view?.camera ?? camera, hasPanned: hadPanned,
-                                returnsToView: fromMap && hadPanned))
-        } else {
-            history = Array(history.prefix(1))
-        }
-        show(new)
-        switch new {
-        case .gage: selections += 1
-        case .home, .search: break
+            show([new], at: .middle)
+        case nil:
+            beforeDetail = Stop(sheet: sheet, camera: camera, hasPanned: hasPanned, returnsToView: fromMap && hasPanned)
+            show([new], at: .middle)
         }
     }
 
-    /// Slides the parking sheet away and puts the main one back as it was, leaving the map to the caller.
-    private func endParking() -> Stop? {
-        guard isParkingOpen, let earlier = beforeParking else { return nil }
-        isParkingOpen = false
-        beforeParking = nil
+    /// Without a stop, the sheet stays at the height they left it.
+    private func show(_ pages: [Detail], at stop: SheetStop? = nil) {
+        guard let new = pages.last else { return }
+        withAnimation(isDetailOpen ? Self.contentAnimation : nil) {
+            details = pages
+        }
+        withAnimation(Self.contentAnimation) {
+            isDetailOpen = true
+        }
+        if pages.count == 1 {
+            beforeWaypoint = nil
+        }
+        // Even at the same stop, this lowers the main sheet out of the way.
+        detailSheet = stop ?? detailSheet
+        arrive(at: new)
+    }
+
+    private func arrive(at detail: Detail) {
+        revealsDownload = false
+        hasPanned = false
+        selections += 1
+        perform(flight(to: detail))
+    }
+
+    /// Slides the detail sheet away and puts the main one back as it was, leaving the map to the caller.
+    private func endDetail() -> Stop? {
+        guard isDetailOpen, let earlier = beforeDetail else { return nil }
+        withAnimation(Self.contentAnimation) {
+            isDetailOpen = false
+        }
+        beforeDetail = nil
+        beforeWaypoint = nil
+        hasMadeRoom = false
         sheet = earlier.sheet
         return earlier
     }
 
-    /// The main sheet stays put under the parking sheet, so it's already in place when that slides away. It only goes down
-    /// while parking is lowered, when it would otherwise stick up behind.
+    /// Takes the waypoint off the gage's page, leaving the map to the caller.
+    private func returnToGage() -> Stop? {
+        guard details.count > 1, let earlier = beforeWaypoint else { return nil }
+        withAnimation(Self.contentAnimation) {
+            details.removeLast()
+        }
+        beforeWaypoint = nil
+        detailSheet = earlier.sheet
+        return earlier
+    }
+
+    /// The main sheet waits at half height under the detail sheet, so it's already in place when that slides away. It's lower only
+    /// if they left it lowered, or if the detail sheet is, since it would cover the map.
     private func matchCoveredSheet() {
-        guard isParkingOpen, let beforeParking else { return }
-        let covered = parkingSheet == .peek ? .peek : beforeParking.sheet
+        guard isDetailOpen, let beforeDetail else { return }
+        let covered: SheetStop = beforeDetail.sheet == .peek || detailSheet == .peek ? .peek : .middle
         if sheet != covered {
             sheet = covered
         }
-    }
-
-    private func show(_ new: Route) {
-        withAnimation(Self.contentAnimation) {
-            route = new
-        }
-        hasPanned = false
-        let next = choreography(for: new)
-        sheet = next.sheet
-        perform(next.camera)
     }
 
     private func perform(_ camera: CameraMove) {

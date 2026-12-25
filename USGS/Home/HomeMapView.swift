@@ -49,14 +49,14 @@ struct HomeMapView: View {
     // MARK: Map
 
     private var contents: MapContents {
-        MapContents(pins: pins, openItem: router.openItem, openParking: router.isParkingOpen ? router.parking : nil,
+        MapContents(pins: pins, openItem: router.openItem, openParking: router.openParking,
                     style: mapStyle, bottomInset: bottomInset, leadingInset: leadingInset,
                     gageCount: vm.allLocations.count, layersRevision: layers.revision)
     }
 
     private var pins: [PinSpec] {
         var gages = vm.currentProfile?.gauges ?? []
-        if let id = router.route.gageID {
+        if let id = router.openGageID {
             // The open gage always has its pin, even with saved gages turned off.
             if !showGages {
                 gages = gages.filter { $0.id == id }
@@ -109,12 +109,12 @@ struct HomeMapView: View {
                     Label("My location", systemImage: "location")
                         .frame(width: 44, height: 44)
                 }
-                if router.hasPanned, router.isParkingOpen || router.route.gageID != nil {
+                if router.hasPanned, router.isDetailOpen {
                     Divider().frame(width: 28)
                     Button {
                         router.recenter()
                     } label: {
-                        Label(router.isParkingOpen ? "Back to parking" : "Back to gage", systemImage: "scope")
+                        Label(router.openParking != nil ? "Back to parking" : "Back to gage", systemImage: "scope")
                             .frame(width: 44, height: 44)
                     }
                 }
