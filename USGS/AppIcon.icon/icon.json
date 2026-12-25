@@ -5,9 +5,7 @@
     },
     {
       "appearance" : "dark",
-      "value" : {
-        "automatic-gradient" : "display-p3:0.96783,0.78800,0.52618,1.00000"
-      }
+      "value" : "system-dark"
     }
   ],
   "groups" : [

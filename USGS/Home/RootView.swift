@@ -26,9 +26,11 @@ struct RootView: View {
             HomeMapView(bottomInset: usesPanel ? 0 : geometry.size.height * SheetStop.middleFraction,
                         leadingInset: usesPanel ? Self.panelWidth + 16 : 0)
         }
+        // Typing in the sheet shouldn't shift the map behind it.
+        .ignoresSafeArea(.keyboard)
         .overlay(alignment: .leading) {
             if usesPanel {
-                SheetContent()
+                SheetContent(isPanel: true)
                     .frame(width: Self.panelWidth)
                     .background(Color(uiColor: .systemBackground))
                     .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
@@ -37,19 +39,8 @@ struct RootView: View {
             }
         }
         .sheet(isPresented: .constant(!usesPanel)) {
-            SheetContent()
-                .presentationDetents(Set(SheetStop.allCases.map(\.detent)), selection: Binding(get: {
-                    router.sheet.detent
-                }, set: {
-                    router.sheet = SheetStop($0)
-                }))
-                .presentationBackgroundInteraction(.enabled(upThrough: SheetStop.middle.detent))
-                // Swiping anywhere on a page moves the sheet first. The page only scrolls once the sheet is all the way up,
-                // and pulling down from the top of the page lowers it again.
-                .presentationContentInteraction(.resizes)
-                .presentationDragIndicator(.visible)
-                .presentationBackground(Color(uiColor: .systemBackground))
-                .interactiveDismissDisabled()
+            SheetContent(isPanel: false)
+                .sheetOverMap(stop: $router.sheet)
                 .environment(router)
         }
         .environment(router)
@@ -80,13 +71,11 @@ struct RootView: View {
 /// Everything the sheet can show. Pages stay in place under whatever opens over them, so closing one returns to the same
 /// scroll position.
 struct SheetContent: View {
+    let isPanel: Bool
+
     @ObservedObject private var vm = SharedViewModel.shared
     @Environment(AppRouter.self) private var router
-    @State private var isCompact = false
     @Namespace private var reports
-
-    /// Between the peek and middle stops, so pages fill in as the sheet is dragged up rather than after it lands.
-    private nonisolated static let compactHeight: CGFloat = 180
 
     var body: some View {
         @Bindable var router = router
@@ -104,20 +93,27 @@ struct SheetContent: View {
 
             openPage
         }
-        // Without a minimum, a page taller than the sheet would be centered, pushing its top out of sight.
-        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
-        .onGeometryChange(for: Bool.self) { $0.size.height < Self.compactHeight } action: { isCompact = $0 }
-        .animation(.easeOut(duration: 0.15), value: isCompact)
-        // Buttons in the lowered sheet still get their own taps first.
-        .contentShape(Rectangle())
-        .gesture(TapGesture().onEnded { router.raise() }, including: isCompact ? .all : .subviews)
-        .environment(\.isSheetCompact, isCompact)
+        .sheetPage { router.raise() }
         .environment(\.reportNamespace, reports)
         .fullScreenCover(item: $router.report) { report in
             // Grows out of its card. Dragging down shrinks it back in.
             page(for: report)
                 .navigationTransition(.zoom(sourceID: report, in: reports))
         }
+        .sheet(isPresented: Binding(get: { router.isParkingOpen && !isPanel }, set: { if !$0 { router.closeParking() } })) {
+            parkingPage
+                .sheetOverMap(stop: $router.parkingSheet)
+                .environment(router)
+        }
+        .overlay {
+            // A sheet would cover the middle of a wide screen, so there it slides over the panel instead.
+            if isPanel, router.isParkingOpen {
+                parkingPage
+                    .background(Color(uiColor: .systemBackground))
+                    .transition(.move(edge: .bottom))
+            }
+        }
+        .animation(.smooth(duration: 0.35), value: router.isParkingOpen)
         .alert("Remove \(router.removing.flatMap { vm.savedGage($0)?.displayTitle } ?? "this gage")?",
                isPresented: Binding(get: { router.removing != nil }, set: { if !$0 { router.removing = nil } }),
                presenting: router.removing) { id in
@@ -138,6 +134,17 @@ struct SheetContent: View {
         }
     }
 
+    private var parkingPage: some View {
+        ZStack(alignment: .top) {
+            if let spot = router.parking {
+                ParkingSheet(spot: spot)
+                    .id(spot.id)
+                    .transition(.opacity)
+            }
+        }
+        .sheetPage { router.raiseParking() }
+    }
+
     @ViewBuilder
     private var openPage: some View {
         switch router.route {
@@ -145,13 +152,6 @@ struct SheetContent: View {
             EmptyView()
         case .search:
             GageSearchResults()
-                .transition(.opacity)
-        case .placingPin:
-            PlacePinControls()
-                .transition(.opacity)
-        case .place(let id):
-            PlaceSheet(id: id)
-                .id(id)
                 .transition(.opacity)
         }
     }
@@ -185,8 +185,6 @@ struct SheetContent: View {
 }
 
 extension EnvironmentValues {
-    /// Whether the sheet is at its smallest, where a page shows only a summary of itself.
-    @Entry var isSheetCompact = false
     /// Connects a report's card to its page, so one can grow out of the other.
     @Entry var reportNamespace: Namespace.ID?
 }

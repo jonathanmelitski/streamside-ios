@@ -8,6 +8,7 @@ import USGSShared
 
 struct HomeSheet: View {
     @ObservedObject private var vm = SharedViewModel.shared
+    private let layers = MapLayerStore.shared
     @Environment(AppRouter.self) private var router
     @Environment(\.isSheetCompact) private var isCompact
 
@@ -20,11 +21,17 @@ struct HomeSheet: View {
                         .accessibilityAddTraits(.isHeader)
                     Spacer()
                     Menu {
-                        Button("Add a place", systemImage: "mappin") {
-                            router.startPlacingPin()
-                        }
                         Button("Refresh gages", systemImage: "arrow.clockwise") {
                             Task { await vm.refreshData(force: true) }
+                        }
+                        if layers.isDownloaded {
+                            Menu("Downloads", systemImage: "arrow.down.circle") {
+                                Section("New York, \(layers.downloadSize.formatted(.byteCount(style: .file)))") {
+                                    Button("Delete", systemImage: "trash", role: .destructive) {
+                                        router.deleteLayers()
+                                    }
+                                }
+                            }
                         }
                     } label: {
                         Label("More", systemImage: "ellipsis.circle")
@@ -62,7 +69,6 @@ private struct GagesList: View {
 
     var body: some View {
         let gages = vm.currentProfile?.gauges ?? []
-        let places = vm.currentProfile?.markers ?? []
 
         List {
             if gages.isEmpty {
@@ -101,31 +107,6 @@ private struct GagesList: View {
             }
             .onMove { source, destination in
                 vm.currentProfile?.gauges.move(fromOffsets: source, toOffset: destination)
-            }
-
-            if !places.isEmpty {
-                Section("Places") {
-                    ForEach(places) { place in
-                        Button {
-                            router.openPlace(place.id)
-                        } label: {
-                            HStack(spacing: 12) {
-                                PlaceIcon(place: place, size: 32)
-                                Text(place.displayName)
-                                Spacer(minLength: 0)
-                            }
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .swipeActions {
-                            Button("Delete", systemImage: "trash", role: .destructive) {
-                                vm.deleteCoordinate(coordinate: place)
-                            }
-                        }
-                        .listRowBackground(Color.clear)
-                    }
-                }
             }
         }
         .listStyle(.plain)

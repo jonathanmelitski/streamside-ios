@@ -40,6 +40,10 @@ struct GageSheet: View {
                     }
                 }
             }
+            // The lowered sheet only has room for the reading.
+            .directionsBar(isHidden: isCompact) {
+                location.openDirections()
+            }
         } else {
             VStack(alignment: .trailing) {
                 CloseButton { router.close() }
@@ -77,9 +81,6 @@ struct GageSheet: View {
                         headerIcon("Edit widget", symbol: "widget.small")
                     }
                     Menu {
-                        Button("Directions", systemImage: "arrow.triangle.turn.up.right.diamond") {
-                            location.openDirections()
-                        }
                         Button("Rename gage", systemImage: "pencil") {
                             router.modal = .rename(id)
                         }
@@ -226,10 +227,6 @@ struct GageSheet: View {
                 }
             }
             ReportFact(label: "USGS site", value: id)
-            Button("Directions", systemImage: "arrow.triangle.turn.up.right.diamond") {
-                location.openDirections()
-            }
-            .frame(minHeight: 44)
         }
     }
 }

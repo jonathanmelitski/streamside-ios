@@ -20,12 +20,6 @@ extension BasicLocation {
     }
 }
 
-extension UserSavedCoordinate {
-    var displayName: String {
-        name.isEmpty ? "Unnamed place" : name
-    }
-}
-
 extension SharedViewModel {
     func savedGage(_ id: String) -> Location? {
         currentProfile?.gauges.first(where: { $0.id == id })
