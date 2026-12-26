@@ -45,7 +45,7 @@ public class SharedViewModel: ObservableObject {
     /// Statistics that arrived before the rest of their gage, kept back so the page appears all at once.
     @MainActor private var heldStatistics: [String: DailyStatistics] = [:]
     /// Past years are usually the last to arrive, but readings shouldn't wait on them forever.
-    private static let statisticsPatience: TimeInterval = 10
+    private static let statisticsPatience: TimeInterval = 4
 
     init() {
         guard !Self.isWidget else { return }
@@ -246,7 +246,7 @@ public class SharedViewModel: ObservableObject {
         }
     }
 
-    /// Past years come from a slow service but almost never change, so they load once. A gage opening for the first time
+    /// Past years almost never change, so they load once. A gage opening for the first time
     /// waits for them, up to a point.
     @MainActor public func loadStatisticsIfNeeded(for id: String) {
         let location = self.currentProfile?.gauges.first(where: { $0.id == id }) ?? previews[id]

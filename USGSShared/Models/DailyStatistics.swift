@@ -60,17 +60,15 @@ extension DailyPercentiles {
 
 public struct DailyStatistics: Codable, Hashable, Sendable {
     public let byParameter: [String: [MonthDay: DailyPercentiles]]
-    public let yearsOfRecord: [String: ClosedRange<Int>]
 
-    public static let empty = DailyStatistics(byParameter: [:], yearsOfRecord: [:])
+    public static let empty = DailyStatistics(byParameter: [:])
 
-    public init(byParameter: [String: [MonthDay: DailyPercentiles]], yearsOfRecord: [String: ClosedRange<Int>]) {
+    public init(byParameter: [String: [MonthDay: DailyPercentiles]]) {
         self.byParameter = byParameter
-        self.yearsOfRecord = yearsOfRecord
     }
 
     private enum CodingKeys: String, CodingKey {
-        case byParameter, yearsOfRecord
+        case byParameter
     }
 
     public init(from decoder: any Decoder) throws {
@@ -81,7 +79,6 @@ public struct DailyStatistics: Codable, Hashable, Sendable {
                 MonthDay(key: key).map { ($0, value) }
             })
         }
-        self.yearsOfRecord = (try container.decodeIfPresent([String: ClosedRange<Int>].self, forKey: .yearsOfRecord)) ?? [:]
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -89,7 +86,6 @@ public struct DailyStatistics: Codable, Hashable, Sendable {
         try container.encode(byParameter.mapValues { days in
             Dictionary(uniqueKeysWithValues: days.map { ($0.key.key, $0.value) })
         }, forKey: .byParameter)
-        try container.encode(yearsOfRecord, forKey: .yearsOfRecord)
     }
 
     public var hasRecords: Bool {
@@ -100,11 +96,15 @@ public struct DailyStatistics: Codable, Hashable, Sendable {
         byParameter[code]?[MonthDay(date: date)]
     }
 
+    func merging(_ other: DailyStatistics) -> DailyStatistics {
+        DailyStatistics(byParameter: byParameter.merging(other.byParameter) { $1 })
+    }
+
+    /// Reads the older service's tab-separated reply.
     public static func parseRDB(_ text: String) -> DailyStatistics {
         var columns: [String: Int] = [:]
         var sawFormatLine = false
         var byParameter: [String: [MonthDay: DailyPercentiles]] = [:]
-        var years: [String: ClosedRange<Int>] = [:]
 
         for line in text.split(whereSeparator: \.isNewline) {
             if line.hasPrefix("#") || line.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -145,17 +145,9 @@ public struct DailyStatistics: Codable, Hashable, Sendable {
                 continue
             }
             byParameter[code, default: [:]][key] = percentiles
-
-            if let begin = field("begin_yr").flatMap(Int.init), let end = field("end_yr").flatMap(Int.init), begin <= end {
-                if let current = years[code] {
-                    years[code] = min(current.lowerBound, begin)...max(current.upperBound, end)
-                } else {
-                    years[code] = begin...end
-                }
-            }
         }
 
-        return DailyStatistics(byParameter: byParameter, yearsOfRecord: years)
+        return DailyStatistics(byParameter: byParameter)
     }
 
     public static let sample: DailyStatistics = {
@@ -170,7 +162,66 @@ public struct DailyStatistics: Codable, Hashable, Sendable {
                 height[key] = DailyPercentiles(p10: 4.1, p25: 4.6, p50: 5.2, p75: 6.0, p90: 6.8, min: 3.4, max: 11.2, count: 38)
             }
         }
-        return DailyStatistics(byParameter: ["00060": flow, "00010": temperature, "00065": height],
-                               yearsOfRecord: ["00060": 1988...2026, "00010": 1995...2026, "00065": 1988...2026])
+        return DailyStatistics(byParameter: ["00060": flow, "00010": temperature, "00065": height])
     }()
+}
+
+/// The USGS statistics service's reply.
+struct USGSNormals: Decodable {
+    let features: [Feature]
+
+    struct Feature: Decodable {
+        let properties: Properties
+    }
+
+    struct Properties: Decodable {
+        let data: [Series]
+    }
+
+    struct Series: Decodable {
+        let parameter_code: String
+        let parent_statistic_id: String
+        let values: [Entry]
+    }
+
+    /// Percentiles for a day come together in one entry. The minimum and maximum each have their own.
+    struct Entry: Decodable {
+        let time_of_year: String
+        let computation: String
+        let sample_count: Int
+        let value: String?
+        let values: [String]?
+        let percentiles: [String]?
+    }
+}
+
+extension DailyStatistics {
+    /// Daily means, and medians for pH, which isn't averaged. There are also statistics of each day's low and high.
+    private static let typicalStatistics: Set<String> = ["00003", "00008"]
+
+    init(_ normals: USGSNormals) {
+        // Days without enough data say "nan", which `Double` would accept.
+        func number(_ text: String?) -> Double? {
+            text.flatMap(Double.init).flatMap { $0.isFinite ? $0 : nil }
+        }
+
+        var byParameter: [String: [MonthDay: DailyPercentiles]] = [:]
+        for series in normals.features.flatMap(\.properties.data) where Self.typicalStatistics.contains(series.parent_statistic_id) {
+            for (key, entries) in Dictionary(grouping: series.values, by: \.time_of_year) {
+                guard let day = MonthDay(key: key), let count = entries.map(\.sample_count).max() else { continue }
+                // A gage can have several sensors for one metric. Use the one with the longest history.
+                if let existing = byParameter[series.parameter_code]?[day], existing.count >= count { continue }
+
+                let ranked = entries.first { $0.computation == "percentile" }
+                let percentiles = Dictionary(zip(ranked?.percentiles ?? [], ranked?.values ?? []), uniquingKeysWith: { first, _ in first })
+                byParameter[series.parameter_code, default: [:]][day] = DailyPercentiles(
+                    p10: number(percentiles["10"]), p25: number(percentiles["25"]), p50: number(percentiles["50"]),
+                    p75: number(percentiles["75"]), p90: number(percentiles["90"]),
+                    min: number(entries.first { $0.computation == "minimum" }?.value),
+                    max: number(entries.first { $0.computation == "maximum" }?.value),
+                    count: count)
+            }
+        }
+        self.init(byParameter: byParameter)
+    }
 }

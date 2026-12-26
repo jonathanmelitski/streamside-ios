@@ -42,7 +42,42 @@ public class NetworkManager {
         }
     }
 
+    /// Past years for every metric that has them.
     public func getDailyStatistics(siteId: String) async throws -> DailyStatistics {
+        do {
+            return try await getModernDailyStatistics(siteId: siteId)
+        } catch {
+            return try await getLegacyDailyStatistics(siteId: siteId)
+        }
+    }
+
+    /// Each metric is its own request, since USGS takes many times longer to answer for all of them at once.
+    private func getModernDailyStatistics(siteId: String) async throws -> DailyStatistics {
+        try await withThrowingTaskGroup(of: DailyStatistics.self) { group in
+            for code in ["00060", "00065", "00010", "00300", "00400", "63680", "00095"] {
+                group.addTask { try await self.getModernDailyStatistics(siteId: siteId, code: code) }
+            }
+            return try await group.reduce(into: .empty) { $0 = $0.merging($1) }
+        }
+    }
+
+    private func getModernDailyStatistics(siteId: String, code: String) async throws -> DailyStatistics {
+        var components = URLComponents(string: "https://api.waterdata.usgs.gov/statistics/v0/observationNormals")!
+        components.queryItems = [
+            URLQueryItem(name: "monitoring_location_id", value: "USGS-\(siteId)"),
+            URLQueryItem(name: "parameter_code", value: code),
+            URLQueryItem(name: "normal_type", value: "DOY"),
+            URLQueryItem(name: "computation_type", value: "percentile"),
+            URLQueryItem(name: "computation_type", value: "minimum"),
+            URLQueryItem(name: "computation_type", value: "maximum"),
+        ]
+        let (data, response) = try await URLSession.shared.data(for: URLRequest(url: components.url!, timeoutInterval: 10))
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        return DailyStatistics(try JSONDecoder().decode(USGSNormals.self, from: data))
+    }
+
+    /// Slow, but it still answers when the newer service is down or has had too many requests from this connection.
+    private func getLegacyDailyStatistics(siteId: String) async throws -> DailyStatistics {
         var components = URLComponents(string: "https://waterservices.usgs.gov/nwis/stat/")!
         components.queryItems = [
             URLQueryItem(name: "format", value: "rdb"),

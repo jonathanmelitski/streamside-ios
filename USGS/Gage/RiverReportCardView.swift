@@ -150,7 +150,7 @@ private func previewReport(typical: Double? = nil) -> some View {
         let days = Dictionary(uniqueKeysWithValues: (1...12).flatMap { month in
             (1...31).map { (MonthDay(month: month, day: $0), percentiles) }
         })
-        location.statistics = DailyStatistics(byParameter: ["00060": days], yearsOfRecord: ["00060": 1988...2026])
+        location.statistics = DailyStatistics(byParameter: ["00060": days])
     } else {
         location.statistics = .sample
     }
